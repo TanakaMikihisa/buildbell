@@ -109,13 +109,13 @@ The copied CLI requires this file. Keep it out of version control. The repositor
 
 ### Open the target app from a notification (optional)
 
-To open the target app when you tap a successful installation notification, register a custom URL scheme **in each target app**. The setup belongs to the app you deploy.
+To make **Open App** available on the installation result screen, register a custom URL scheme **in each target app**. The setup belongs to the app you deploy.
 
 1. In Xcode, select the target app under **Targets**, then open **Info → URL Types**.
 2. Add a URL type. Enter the target app’s bundle ID, such as `com.example.MyApp`, in both **Identifier** and **URL Schemes**. Enter the scheme without `://`.
-3. Rebuild and deploy the app, then tap the new notification. `deploy` uses a registered scheme that matches the target app’s bundle ID automatically. To use another registered scheme, pass `--open-scheme <scheme>`.
+3. Rebuild and deploy the app. Tap the new notification to see **Installation complete** in BuildBell, then tap **Open App**. `deploy` uses a registered scheme that matches the target app’s bundle ID automatically. To use another registered scheme, pass `--open-scheme <scheme>`.
 
-If you skip this setup, tapping the notification opens BuildBell to show the installation result. Choose a scheme unique to your app so iOS can route the link to it. [Apple’s guide to custom URL schemes](https://developer.apple.com/documentation/xcode/defining-a-custom-url-scheme-for-your-app)
+Without a registered scheme, BuildBell displays the installation result. Choose a scheme unique to your app so iOS can route the link to it. [Apple’s guide to custom URL schemes](https://developer.apple.com/documentation/xcode/defining-a-custom-url-scheme-for-your-app)
 
 ### Use the CLI
 
@@ -129,9 +129,11 @@ Find your iPhone’s device ID with `./scripts/remote-ios devices`, then run:
 
 The CLI builds and signs the app, installs it on the iPhone, and checks its bundle ID and build version before asking BuildBell to send a notification. The terminal shows the artifact directory and any build, installation, or verification diagnostics.
 
+The notification shows the target app’s name above the result, such as **Installation complete** or **Build failed**. When `deploy` finds a small PNG for the primary icon in the built app, BuildBell attaches it to the notification and shows it on the installation result screen. Otherwise the result screen shows a generic app icon.
+
 `deploy` exits with status `0` when CoreDevice accepts the notification request after verifying the installation. Status `3` means the app was installed and verified but the notification request failed. If verification fails and a notification arrives, tap it to see **Error details** in BuildBell.
 
-If `--open-scheme` specifies an undeclared or unsupported scheme, the CLI warns and the notification opens BuildBell to show the result.
+If `--open-scheme` specifies an undeclared or unsupported scheme, the CLI warns and the result screen omits **Open App**.
 
 To request a success notification after using `install` on its own, first verify the target app’s bundle ID and build version with `xcrun devicectl device info apps --device '<device-id>'` on the device Mac. Then pass the `installed` event and target bundle ID to `launch`.
 
@@ -140,7 +142,7 @@ To request a success notification after using `install` on its own, first verify
   '<buildbell-bundle-id>' installed '<target-app-bundle-id>'
 ```
 
-To open the target app from this notification, append its registered URL scheme as the final argument.
+To show **Open App** on the result screen for this notification, append the target app’s registered URL scheme as the final argument.
 
 ## Use SSH
 

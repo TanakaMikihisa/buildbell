@@ -12,7 +12,9 @@ import unittest
 
 CLI = Path(__file__).resolve().parents[1] / "scripts" / "remote-ios"
 SKILL_SCRIPTS = CLI.parents[1] / "skills" / "buildbell" / "scripts"
+ICON_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWZ0AAAAASUVORK5CYII="
 FAKE_TOOL = r'''#!/usr/bin/env python3
+import base64
 import json
 import os
 from pathlib import Path
@@ -47,6 +49,15 @@ elif tool == "xcodebuild":
         "CFBundleVersion": "3",
         "CFBundleURLTypes": [{"CFBundleURLSchemes": ["dev.example.test", "https"]}],
     }
+    if display_name := os.getenv("TEST_DISPLAY_NAME"):
+        info["CFBundleDisplayName"] = display_name
+        info["CFBundleName"] = "Example Internal"
+    if icon := os.getenv("TEST_APP_ICON"):
+        info["CFBundleIcons"] = {"CFBundlePrimaryIcon": {"CFBundleIconFiles": ["AppIcon60x60"]}}
+        data = base64.b64decode(icon)
+        (app / "AppIcon60x60@2x.png").write_bytes(data)
+        (app / "AppIcon60x60@3x.png").write_bytes(data + bytes(32 * 1024))
+        (app / "OtherIcon.png").write_bytes(data + b"other")
     (app / "Info.plist").write_bytes(plistlib.dumps(info, fmt=plistlib.FMT_BINARY))
     dsym = product_dir / "Example.app.dSYM/Contents"
     dsym.mkdir(parents=True)
@@ -146,6 +157,17 @@ class RemoteIOS(unittest.TestCase):
         self.assertEqual(notify[-4:], [
             "org.buildbell.BuildBell", "installed", "dev.example.test", "dev.example.test"
         ])
+        environment = json.loads(notify[notify.index("--environment-variables") + 1])
+        self.assertEqual(environment, {"BUILDBELL_APP_NAME": "Example"})
+
+    def test_deploy_sends_the_display_name_and_primary_icon_over_ssh(self):
+        result = self.cli("deploy", *self.build_args, "--device-host", "device-mac",
+                          "--device", "device-id", TEST_APP_ICON=ICON_PNG, TEST_DISPLAY_NAME="表示名")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        notify = json.loads(self.log.read_text().splitlines()[-1])
+        self.assertEqual(notify[0], "xcrun")
+        environment = json.loads(notify[notify.index("--environment-variables") + 1])
+        self.assertEqual(environment, {"BUILDBELL_APP_NAME": "表示名", "BUILDBELL_APP_ICON": ICON_PNG})
 
     def test_buildbell_passes_signing_over_ssh_without_uploading_local_config(self):
         (self.source / "App Project.xcodeproj").rename(self.source / "BuildBell.xcodeproj")
@@ -189,7 +211,8 @@ class RemoteIOS(unittest.TestCase):
 
     def test_deploy_shows_verification_diagnostic_even_if_notification_fails(self):
         result = self.cli("deploy", *self.build_args, "--device-host", "device-mac",
-                          "--device", "device-id", FAIL_VERIFY="1", FAIL_NOTIFY="1")
+                          "--device", "device-id", FAIL_VERIFY="1", FAIL_NOTIFY="1",
+                          TEST_APP_ICON=ICON_PNG, TEST_DISPLAY_NAME="表示名")
         self.assertEqual(result.returncode, 1)
         detail = "Pairing failed: reconnect the iPhone.\nCoreDevice rejected the request."
         self.assertIn(detail, result.stderr)
@@ -197,7 +220,8 @@ class RemoteIOS(unittest.TestCase):
                              if entry.startswith('["xcrun"')]
         self.assertIn("info", verify)
         environment = json.loads(notify[notify.index("--environment-variables") + 1])
-        self.assertEqual(environment, {"BUILDBELL_DIAGNOSTIC": detail})
+        self.assertEqual(environment, {"BUILDBELL_DIAGNOSTIC": detail,
+                                       "BUILDBELL_APP_NAME": "表示名", "BUILDBELL_APP_ICON": ICON_PNG})
         self.assertEqual(notify[-3:], ["failed", "verify", "Example's iPhone Scheme"])
 
     def test_deploy_ignores_open_scheme_that_cannot_launch_target(self):

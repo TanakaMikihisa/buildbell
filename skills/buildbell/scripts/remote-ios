@@ -2,8 +2,10 @@
 """Build a signed iOS app locally or over SSH and install it using Xcode CoreDevice."""
 
 import argparse
+import base64
 import json
 import os
+import plistlib
 import re
 from pathlib import Path
 import shlex
@@ -18,6 +20,8 @@ from buildbell_config import installed_bundle_id, is_buildbell_checkout, read_lo
 
 WORKFLOW_ERRORS = (OSError, ValueError, KeyError, zipfile.BadZipFile, subprocess.CalledProcessError)
 NOTIFICATION_FAILED = 3
+# Keep the encoded icon small enough for the CoreDevice launch arguments.
+APP_ICON_LIMIT = 32 * 1024
 # Match BuildBell.validScheme in Sources/BuildBell.swift.
 RESERVED_SCHEMES = {"http", "https", "file", "tel", "sms", "mailto", "shortcuts", "data", "javascript"}
 
@@ -148,9 +152,17 @@ def fetch(host, path, **kwargs):
     return run(shell(host, 'cat "$1"', path), **kwargs)
 
 
-def build(args):
-    import plistlib
+def app_display_name(info, product):
+    for key in ("CFBundleDisplayName", "CFBundleName"):
+        value = info.get(key)
+        if isinstance(value, str):
+            name = value.replace("\0", "").strip()
+            if name:
+                return name
+    return Path(product).stem
 
+
+def build(args):
     root = Path(args.source).resolve()
     kind, container = source_container(root, args)
     buildbell_checkout = is_buildbell_checkout(root)
@@ -193,6 +205,7 @@ def build(args):
                 has_symbols = f"payload/{product}.dSYM/Contents/Info.plist" in bundle.namelist()
             metadata = {
                 "app": product,
+                "app_name": app_display_name(info, product),
                 "bundle_id": info["CFBundleIdentifier"],
                 "bundle_version": info.get("CFBundleVersion"),
                 "url_schemes": [
@@ -220,6 +233,37 @@ def artifact(path):
     return json.loads((path / "build.json").read_text(encoding="utf-8"))
 
 
+def read_app_icon(path, product):
+    prefix = f"payload/{product}/"
+    try:
+        with zipfile.ZipFile(path / "build.zip") as bundle:
+            info = plistlib.loads(bundle.read(prefix + "Info.plist"))
+            icons = info.get("CFBundleIcons")
+            primary = icons.get("CFBundlePrimaryIcon") if isinstance(icons, dict) else None
+            names = primary.get("CFBundleIconFiles") if isinstance(primary, dict) else None
+            if not names:
+                names = info.get("CFBundleIconFiles") or [info.get("CFBundleIconFile")]
+            if not isinstance(names, list):
+                return None
+            stems = [name[:-4] if name.endswith(".png") else name
+                     for name in names if isinstance(name, str) and name]
+            if not stems:
+                return None
+            filename = re.compile(
+                re.escape(prefix) + "(?:" + "|".join(map(re.escape, stems)) + r")(?:@[123]x)?(?:~iphone)?\.png"
+            )
+            candidates = [entry for entry in bundle.infolist()
+                          if entry.file_size <= APP_ICON_LIMIT and filename.fullmatch(entry.filename)]
+            for entry in sorted(candidates, key=lambda entry: entry.file_size, reverse=True):
+                data = bundle.read(entry)
+                if data.startswith(b"\x89PNG\r\n\x1a\n"):
+                    return data
+    except (OSError, ValueError, KeyError, RuntimeError, zipfile.BadZipFile):
+        # An unavailable preview must not prevent the success notification.
+        return None
+    return None
+
+
 def install(args, path):
     product = component(artifact(path)["app"], ".app")
     with (path / "build.zip").open("rb") as stream:
@@ -245,12 +289,18 @@ def verify_installation(args, metadata):
     print(f"Verified installation of {bundle_id}.", file=sys.stderr)
 
 
-def notify(args, *event, diagnostic=None):
+def notify(args, *event, diagnostic=None, app_name=None, icon=None):
     argv = ["xcrun", "devicectl", "device", "process", "launch", "--device", args.device,
             "--no-activate", "--terminate-existing"]
+    environment = {}
     if diagnostic:
-        diagnostic = diagnostic.replace("\0", "")[:1200]
-        argv += ["--environment-variables", json.dumps({"BUILDBELL_DIAGNOSTIC": diagnostic})]
+        environment["BUILDBELL_DIAGNOSTIC"] = diagnostic.replace("\0", "")[:1200]
+    if app_name:
+        environment["BUILDBELL_APP_NAME"] = app_name[:120]
+    if icon:
+        environment["BUILDBELL_APP_ICON"] = base64.b64encode(icon).decode("ascii")
+    if environment:
+        argv += ["--environment-variables", json.dumps(environment)]
     argv += ["--", args.bell_bundle_id, *event]
     try:
         run(command(args.device_host, argv), stdout=sys.stderr)
@@ -276,24 +326,28 @@ def open_scheme(requested, metadata):
 
 def deploy(args):
     stage = "build"
+    app_name = None
+    icon = None
     try:
         path = build(args)
         stage = "install"
         metadata = artifact(path)
         bundle_id = metadata["bundle_id"]
+        app_name = metadata.get("app_name")
+        icon = read_app_icon(path, metadata["app"])
         scheme = open_scheme(args.open_scheme, metadata)
         install(args, path)
         stage = "verify"
         verify_installation(args, metadata)
     except WORKFLOW_ERRORS as error:
         diagnostic = error_detail(error) if stage == "verify" else None
-        notify(args, "failed", stage, args.scheme, diagnostic=diagnostic)
+        notify(args, "failed", stage, args.scheme, diagnostic=diagnostic, app_name=app_name, icon=icon)
         raise
 
     event = ["installed", bundle_id]
     if scheme is not None:
         event.append(scheme)
-    if not notify(args, *event):
+    if not notify(args, *event, app_name=app_name, icon=icon):
         print("The app was installed and verified. The notification request failed.", file=sys.stderr)
         return NOTIFICATION_FAILED
     return 0
