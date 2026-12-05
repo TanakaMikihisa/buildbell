@@ -7,8 +7,7 @@ import shutil
 import subprocess
 import sys
 
-from buildbell_config import installed_bundle_id
-from request_test_notification import command_on_mac, notification_command
+from request_test_notification import command_on_mac, notification_bundle_id, notification_command
 
 
 class SetupCheckFailed(Exception):
@@ -92,7 +91,7 @@ def main():
                      "Unlock the iPhone, check pairing and Developer Mode, then verify the ID with remote-ios devices.",
                      lambda: list_installed_apps(args))
         bundle_id = check("BuildBell configuration", "Check .env or pass the installed app ID with --bell-bundle-id.",
-                          lambda: args.bell_bundle_id or installed_bundle_id())
+                          lambda: notification_bundle_id(args.bell_bundle_id))
         check("BuildBell installation", "Install BuildBell using the README, or pass its actual ID with --bell-bundle-id.",
               lambda: check_buildbell(apps, bundle_id))
         check("Test notification request", "Check that the iPhone is unlocked and reachable and that BuildBell opens on it.",
