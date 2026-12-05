@@ -91,7 +91,7 @@ The setup test and `deploy` use the bundle ID in `.env` automatically. Use `--be
 
 The test checks the CLI environment, Xcode and CoreDevice, the iPhone connection, the BuildBell installation, and the request to send a test notification. If you specify another Mac, it also checks the SSH connection.
 
-On failure, the test stops and prints `[FAIL]` with the step name, details, and a `Next step` suggestion. It exits with status `1`. For example, if you see `[FAIL] BuildBell installation`, install BuildBell on the selected iPhone or rerun the test with the installed app’s bundle ID.
+On failure, the test stops and prints `[FAIL]` with the step name, details, and a `Next step` suggestion. It exits with status `1`. For example, if you see `[FAIL] BuildBell installation`, install BuildBell on the selected iPhone or rerun the test with the installed app’s bundle ID. See the [setup troubleshooting Q&A](#setup-troubleshooting-qa) for common failures.
 
 Exit status `0` means CoreDevice accepted the request. Setup is complete when **Installation complete** appears on the iPhone. If it does not appear, open BuildBell and check whether it shows **Open Notification Settings**. Enable notifications if prompted, then rerun the test. Use the deployment steps below to verify that you can also build and sign the app you want to deploy.
 
@@ -170,5 +170,49 @@ When building on another Mac, BuildBell transfers uncommitted changes and untrac
 Run the CLI test suite with `python3 -m unittest discover -s tests`.
 
 To enable the repository’s pre-commit hook, run `git config core.hooksPath .githooks`. Git ignores the local `.env`, and the hook rejects it even if it is force-added. The hook also strips personal signing values saved by Xcode and replaces copies of your local bundle ID in staged text. Review screenshots and other binary assets before staging them.
+
+## Setup troubleshooting Q&A
+
+### Why is my iPhone missing or unavailable over USB?
+
+Unlock the iPhone and keep it awake. If the Mac asks to allow the accessory, click **Allow**. If the iPhone asks whether to trust the Mac, tap **Trust**. Check under **Locations** in Finder. If the iPhone is missing there, connect it directly with a data-capable cable and try another port. If Finder shows it, open Xcode’s Device Hub or **Devices and Simulators**, then run `./scripts/remote-ios devices` again. [Apple’s guide to USB recognition](https://support.apple.com/en-us/108643)
+
+### Finder sees my iPhone. Why does CoreDevice still say it must be paired?
+
+Select the iPhone in Device Hub and click **Pair** if prompted. On the connected Mac, you can also run `xcrun devicectl manage pair --device '<device-id>'`. Follow any prompts on the iPhone and verify that **Developer Mode** is on. If Developer Mode is missing from **Settings → Privacy & Security**, start pairing in Xcode first. If the setup test reports CoreDevice error `4016`, check that the iPhone is unlocked, reachable, and paired before retrying. [Apple’s pairing guide](https://developer.apple.com/documentation/xcode/managing-your-simulated-and-physical-devices-in-device-hub) · [Apple’s Developer Mode guide](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device)
+
+### Can I unplug the cable and install over Wi-Fi without SSH?
+
+Yes. Pair the iPhone with the Mac, put both on the same Wi-Fi network with IPv6 enabled, and disconnect the cable. Keep the iPhone unlocked while testing and rerun `./scripts/remote-ios devices`. You can confirm the transport by running `xcrun devicectl list devices --quiet --json-output -` and finding `"transportType": "localNetwork"` and `"tunnelState": "connected"` in the iPhone’s record. Run the same install and setup test commands on that Mac.
+
+If the iPhone disappears after unplugging, check that both devices are on the same network and use a network that lets them communicate with each other. You can reconnect by USB to confirm pairing. With iOS 27 or later and a compatible Xcode, you can also start pairing over Wi-Fi from **Pair Nearby Device** in Device Hub. [Apple’s guide to wired and wireless pairing](https://developer.apple.com/documentation/xcode/managing-your-simulated-and-physical-devices-in-device-hub)
+
+### Why does the setup test fail at Xcode or CoreDevice?
+
+Check the active developer directory with `xcode-select -p`, then run `xcodebuild -version` and `xcrun --find devicectl`. If the active directory points to Command Line Tools or an older Xcode, select a full Xcode installation that supports the iPhone’s iOS version and open it once to finish setup. Run these checks on the Mac named in the failed step, especially if you use different Macs for building and installing. [Apple’s Xcode compatibility table](https://developer.apple.com/xcode/system-requirements/)
+
+### Why does the build say that no provisioning profile matches?
+
+Check that the build Mac is signed in to Xcode with access to the selected team and that `BUILDBELL_DEVELOPMENT_TEAM` contains the team’s 10-character ID. Use a unique `BUILDBELL_BUNDLE_ID` and make sure the development profile covers that ID and the target iPhone. For automatic signing, use `--allow-provisioning-updates` to let Xcode create or fetch the profile. If Xcode asks you to register the iPhone, select it as the run destination and register it before rebuilding. [Apple’s guide to development provisioning](https://developer.apple.com/documentation/xcode/running-your-app-on-simulated-or-physical-devices)
+
+### Why does the setup test say BuildBell is missing when I can see it on the iPhone?
+
+Check that `--device` points to the intended iPhone. On the Mac connected to it, run `xcrun devicectl device info apps --device '<device-id>'` and compare the installed BuildBell bundle ID with `BUILDBELL_BUNDLE_ID` in `.env`. Set the variable to the installed ID or pass `--bell-bundle-id '<installed-id>'` to the setup test or `deploy`. When running the copied skill’s CLI, put its `.env` beside `SKILL.md`.
+
+### Why did the notification request fail with CoreDevice error 10004?
+
+CoreDevice could not determine the process ID of the launched app. Keep the iPhone unlocked and connected, open BuildBell to make sure it launches, then wait for it to finish opening and rerun the [setup test](#setup-test). If the same error repeats, check whether BuildBell opens normally from the iPhone’s Home Screen and review the failed step’s output.
+
+### Why did the setup test pass but no notification appeared?
+
+A pass means that CoreDevice accepted the request. The final check is whether **Installation complete** appears on the iPhone. Open BuildBell, tap **Open Notification Settings** if shown, and turn on **Allow Notifications**. This is also the first check if BuildBell reports that notifications are **not authorized**, including after a reinstall. Return to BuildBell and rerun the test. If permission is already on, check Notification Center and whether Focus or Scheduled Summary is delaying the alert. [Apple’s notification settings guide](https://support.apple.com/guide/iphone/change-notification-settings-iph7c3d96bab/ios)
+
+### Why does `deploy` exit with status 3?
+
+The target app was installed and verified. The request to launch BuildBell for a notification failed. Read the terminal’s launch error, check that the configured BuildBell bundle ID matches the installation, and confirm that BuildBell opens on the iPhone. Use the [setup test](#setup-test) to check the notification separately. You can verify the installed app without rebuilding it.
+
+### Why does tapping the notification open BuildBell instead of my app?
+
+BuildBell shows the result when it has no supported URL scheme for the target app. Register a custom scheme in that app’s Xcode target under **Info → URL Types**, rebuild and deploy, then tap the new notification. `deploy` uses a registered scheme matching the target app’s bundle ID automatically. For a different registered scheme, pass `--open-scheme '<scheme>'`. See [how to set up a target app’s URL scheme](#open-the-target-app-from-a-notification-optional).
 
 [MIT License](LICENSE)
