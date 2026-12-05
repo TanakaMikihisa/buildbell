@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""Keep local signing settings and credentials out of staged commits."""
+import re
+import subprocess
+import sys
+from pathlib import PurePosixPath
+
+PUBLIC_BUNDLE_ID = b"org.buildbell.BuildBell"
+SIGNING_SETTING = rb'(?:DevelopmentTeam|DEVELOPMENT_TEAM|PROVISIONING_PROFILE(?:_SPECIFIER)?)'
+PBX_SIGNING = re.compile(
+    rb'^[ \t]*"?' + SIGNING_SETTING + rb'(?:\[[^\r\n"\]]+\])*"?[ \t]*=[^\r\n]+;[ \t]*\r?\n',
+    re.MULTILINE,
+)
+YAML_SIGNING = re.compile(
+    rb'^[ \t]*["\']?' + SIGNING_SETTING + rb'["\']?[ \t]*:[^\r\n]*\r?\n',
+    re.MULTILINE,
+)
+PERSONAL_SIGNING_IDENTITY = re.compile(
+    rb'^[ \t]*"?CODE_SIGN_IDENTITY(?:\[[^\r\n"\]]+\])*"?[ \t]*[:=][ \t]*'
+    rb'["\']?(?:Apple Development|Apple Distribution|iPhone Developer|iPhone Distribution):'
+    rb'[^\r\n]*\r?\n',
+    re.MULTILINE,
+)
+SECRET_CONTENT = re.compile(
+    rb'-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----|'
+    rb'\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,}|'
+    rb'(?:AKIA|ASIA)[A-Z0-9]{16}|xox[baprs]-[A-Za-z0-9-]{20,}|'
+    rb'AIza[A-Za-z0-9_-]{35}|sk-(?:proj-)?[A-Za-z0-9_-]{32,})\b'
+)
+PRIVATE_EXTENSIONS = {".p8", ".p12", ".pfx", ".key", ".mobileprovision", ".provisionprofile", ".ipa"}
+SAFE_ENV_EXAMPLES = {".env.example", ".env.sample", ".env.template"}
+
+
+def git(*args, input_data=None):
+    return subprocess.run(
+        ["git", *args], input=input_data, stdout=subprocess.PIPE, check=True
+    ).stdout
+
+
+def private_path(path):
+    name = path.name.lower()
+    return (
+        "private" in path.parts
+        or "xcuserdata" in path.parts
+        or path.suffix.lower() in PRIVATE_EXTENSIONS
+        or (name.startswith((".env.", "id_rsa", "id_ed25519")) and name not in SAFE_ENV_EXAMPLES)
+        or name in {".env", ".netrc", ".npmrc", "credentials.json", "secrets.json"}
+    )
+
+
+def main():
+    setting = subprocess.run(
+        ["git", "config", "--local", "--get", "buildbell.privateBundleId"],
+        stdout=subprocess.PIPE, check=False,
+    )
+    private_bundle_id = setting.stdout.strip()
+    paths = git("diff", "--cached", "--name-only", "--diff-filter=ACMRT", "-z").split(b"\0")
+    updates = []
+    blocked = []
+    for raw_path in filter(None, paths):
+        path = raw_path.decode("utf-8", "surrogateescape")
+        details = git("ls-files", "--stage", "-z", "--", path)
+        mode, blob, _ = details.split(b"\t", 1)[0].split()
+        if private_path(PurePosixPath(path)):
+            blocked.append((path, "private file"))
+            continue
+        if mode in (b"160000", b"120000"):
+            continue
+        content = git("cat-file", "blob", blob.decode())
+        if b"\0" in content:
+            continue
+        if SECRET_CONTENT.search(content):
+            blocked.append((path, "possible credential"))
+            continue
+        public_content = content
+        if path.endswith(".pbxproj"):
+            public_content = PBX_SIGNING.sub(b"", public_content)
+            public_content = PERSONAL_SIGNING_IDENTITY.sub(b"", public_content)
+        elif PurePosixPath(path).name in {"project.yml", "project.yaml"}:
+            public_content = YAML_SIGNING.sub(b"", public_content)
+            public_content = PERSONAL_SIGNING_IDENTITY.sub(b"", public_content)
+        if private_bundle_id:
+            public_content = public_content.replace(private_bundle_id, PUBLIC_BUNDLE_ID)
+        if public_content != content:
+            public_blob = git("hash-object", "-w", "--stdin", input_data=public_content).strip()
+            updates.append(mode + b" " + public_blob + b"\t" + raw_path + b"\0")
+
+    if blocked:
+        for path, reason in blocked:
+            print(f"pre-commit: {reason}: {path!r}", file=sys.stderr)
+        return 1
+    if updates:
+        git("update-index", "-z", "--index-info", input_data=b"".join(updates))
+        print(f"pre-commit: sanitized {len(updates)} staged file(s); working copies preserved.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

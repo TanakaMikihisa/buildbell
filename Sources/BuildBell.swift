@@ -1,0 +1,165 @@
+import SwiftUI
+import UserNotifications
+
+struct BuildBellView: View {
+    @ObservedObject var delegate: BuildBell
+
+    var body: some View {
+        VStack(spacing: 16) {
+            Image(systemName: delegate.symbol)
+                .font(.system(size: 48))
+                .foregroundStyle(delegate.tint)
+                .accessibilityHidden(true)
+            Text("BuildBell").font(.title.bold())
+            Text(delegate.message).multilineTextAlignment(.center)
+            if let detail = delegate.detail {
+                Text(detail)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .textSelection(.enabled)
+            }
+        }
+        .padding(24)
+    }
+}
+
+final class BellScene: UIResponder, UIWindowSceneDelegate {
+    var window: UIWindow?
+
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
+        guard let scene = scene as? UIWindowScene,
+              let app = UIApplication.shared.delegate as? BuildBell else { return }
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: BuildBellView(delegate: app))
+        self.window = window
+        window.makeKeyAndVisible()
+        if let response = options.notificationResponse { app.receive(response) }
+    }
+
+    func sceneDidBecomeActive(_ scene: UIScene) {
+        (UIApplication.shared.delegate as? BuildBell)?.openPendingURL()
+    }
+}
+
+@main
+final class BuildBell: UIResponder, UIApplicationDelegate, UNUserNotificationCenterDelegate, ObservableObject {
+    @Published private(set) var message = "Build and install notifications"
+    @Published private(set) var detail: String?
+    @Published private(set) var symbol = "bell.badge"
+    @Published private(set) var tint: Color = .accentColor
+
+    private enum FailureStage: String {
+        case build, install, verify
+
+        var title: String {
+            switch self {
+            case .build: "Build failed"
+            case .install: "Install failed"
+            case .verify: "Installation could not be verified"
+            }
+        }
+    }
+    private let center = UNUserNotificationCenter.current()
+
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        center.delegate = self
+        let args = CommandLine.arguments
+        if [3, 4].contains(args.count), args[1] == "installed", Self.validID(args[2]) {
+            let scheme = args.count == 4 && Self.validScheme(args[3]) ? args[3] : nil
+            var info = ["bundle": args[2]]
+            info["scheme"] = scheme
+            schedule(title: "Installation complete", detail: args[2], info: info)
+        } else if args.count == 4, args[1] == "failed", let stage = FailureStage(rawValue: args[2]) {
+            schedule(title: stage.title, detail: String(args[3].prefix(120)), info: ["failure": stage.rawValue])
+        } else {
+            center.requestAuthorization(options: [.alert, .sound]) { allowed, _ in
+                DispatchQueue.main.async {
+                    guard self.lastTap == nil else { return }
+                    self.message = allowed ? "Ready to receive notifications." : "Allow notifications for BuildBell in Settings."
+                }
+            }
+        }
+        return true
+    }
+
+    func application(_ application: UIApplication, configurationForConnecting session: UISceneSession, options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        let config = UISceneConfiguration(name: nil, sessionRole: session.role)
+        config.delegateClass = BellScene.self
+        return config
+    }
+
+    private var lastTap: UNNotification?
+    private var pendingURL: URL?
+
+    func openPendingURL() {
+        guard let url = pendingURL, UIApplication.shared.connectedScenes.contains(where: { $0.activationState == .foregroundActive }) else { return }
+        pendingURL = nil
+        UIApplication.shared.open(url) { opened in
+            if !opened { self.status("Could not open the installed app.") }
+        }
+    }
+
+    static func validID(_ value: String) -> Bool {
+        value.range(of: #"^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*$"#, options: .regularExpression) != nil
+    }
+
+    static func validScheme(_ scheme: String) -> Bool {
+        scheme.range(of: #"^[a-zA-Z][a-zA-Z0-9.+-]*$"#, options: .regularExpression) != nil &&
+            !["http", "https", "file", "tel", "sms", "mailto", "shortcuts", "data", "javascript"].contains(scheme.lowercased())
+    }
+
+    func status(_ message: String) {
+        DispatchQueue.main.async { self.message = message }
+    }
+
+    private func schedule(title: String, detail: String, info: [String: String]) {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = detail
+        content.sound = .default
+        content.userInfo = info
+        center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)) { error in
+            if let error { self.status(error.localizedDescription) }
+        }
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .list, .sound])
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
+        DispatchQueue.main.async {
+            self.receive(response)
+            completionHandler()
+        }
+    }
+
+    func receive(_ response: UNNotificationResponse) {
+        let notification = response.notification
+        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
+        if let lastTap, lastTap.request.identifier == notification.request.identifier { return }
+        lastTap = notification
+        pendingURL = nil
+        let content = notification.request.content
+        detail = content.body
+
+        if let rawStage = content.userInfo["failure"] as? String,
+           let stage = FailureStage(rawValue: rawStage) {
+            message = stage.title
+            symbol = "exclamationmark.triangle.fill"
+            tint = .orange
+            return
+        }
+
+        guard let bundle = content.userInfo["bundle"] as? String, Self.validID(bundle) else { return }
+        message = "Installation complete"
+        symbol = "checkmark.circle.fill"
+        tint = .green
+        if bundle != Bundle.main.bundleIdentifier,
+           let scheme = content.userInfo["scheme"] as? String, Self.validScheme(scheme) {
+            pendingURL = URL(string: scheme + "://")
+            openPendingURL()
+        }
+    }
+}

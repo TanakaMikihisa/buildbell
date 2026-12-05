@@ -1,0 +1,336 @@
+#!/usr/bin/env python3
+"""Build a signed iOS app locally or over SSH and install it using Xcode CoreDevice."""
+
+import argparse
+import json
+import os
+import re
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+import tempfile
+import uuid
+import zipfile
+
+
+WORKFLOW_ERRORS = (OSError, ValueError, KeyError, zipfile.BadZipFile, subprocess.CalledProcessError)
+
+BUILD = r'''
+set -eu
+job=$1
+container_type=$2
+container=$3
+scheme=$4
+configuration=$5
+team=$6
+provision=$7
+app_name=$8
+
+cd "$job/source"
+pwd -P > "$job/source-root"
+set -- "$container_type" "$container" -scheme "$scheme" -configuration "$configuration" \
+  -destination 'generic/platform=iOS' -derivedDataPath "$job/DerivedData"
+if [ -n "$team" ]; then set -- "$@" "DEVELOPMENT_TEAM=$team"; fi
+if [ "$provision" = yes ]; then set -- "$@" -allowProvisioningUpdates; fi
+xcodebuild "$@" DEBUG_INFORMATION_FORMAT=dwarf-with-dsym build
+
+products="$job/DerivedData/Build/Products/$configuration-iphoneos"
+set -- "$products/"*.app
+if [ -n "$app_name" ]; then set -- "$products/$app_name"; fi
+if [ "$#" -ne 1 ] || [ ! -d "$1" ]; then
+  echo "Expected one app in $products. Use --app with the product filename." >&2
+  ls -1 "$products" >&2 || true
+  exit 1
+fi
+app=$1
+name=${app##*/}
+mkdir "$job/payload"
+codesign --verify "$app"
+cp -p "$app/Info.plist" "$job/Info.plist"
+ditto "$app" "$job/payload/$name"
+if [ -d "$app.dSYM" ]; then
+  ditto "$app.dSYM" "$job/payload/$name.dSYM"
+fi
+ditto -c -k --sequesterRsrc --keepParent "$job/payload" "$job/build.zip"
+'''
+
+INSTALL = r'''
+set -eu
+job=$(mktemp -d "${TMPDIR:-/tmp}/remote-ios.XXXXXXXX")
+trap 'rm -rf "$job"' EXIT
+cat > "$job/build.zip"
+ditto -x -k "$job/build.zip" "$job"
+xcrun devicectl device install app --device "$1" "$job/payload/$2"
+'''
+
+
+def command(host, argv):
+    if not host:
+        return argv
+    return ["ssh", "-o", "BatchMode=yes", "-T", "--", host, shlex.join(argv)]
+
+
+def shell(host, script, *args):
+    return command(host, ["sh", "-c", script, "remote-ios", *args])
+
+
+def run(argv, **kwargs):
+    return subprocess.run(argv, check=True, **kwargs)
+
+
+def source_container(root, args):
+    selected = args.project or args.workspace
+    if selected:
+        path = (root / selected).resolve()
+    else:
+        candidates = sorted(root.glob("*.xcworkspace"))
+        if not candidates:
+            candidates = sorted(root.glob("*.xcodeproj"))
+        if len(candidates) != 1:
+            raise ValueError("Specify --project or --workspace relative to --source.")
+        path = candidates[0].resolve()
+    relative = path.relative_to(root)
+    if not path.is_dir() or path.suffix not in (".xcworkspace", ".xcodeproj"):
+        raise ValueError("Select an existing .xcworkspace or .xcodeproj inside --source.")
+    if (args.project and path.suffix != ".xcodeproj") or (
+        args.workspace and path.suffix != ".xcworkspace"
+    ):
+        raise ValueError("Match --project to .xcodeproj and --workspace to .xcworkspace.")
+    kind = "-workspace" if path.suffix == ".xcworkspace" else "-project"
+    return kind, f"./{relative}"
+
+
+def component(value, suffix=None):
+    if not value or value in (".", "..") or "/" in value or "\\" in value or "\n" in value:
+        raise ValueError(f"Expected a filename, got {value!r}.")
+    if suffix and not value.endswith(suffix):
+        raise ValueError(f"Expected a filename ending in {suffix}.")
+    return value
+
+
+def upload(root, host, job):
+    env = dict(os.environ, COPYFILE_DISABLE="1")
+    tar = ["tar", "--exclude", ".git", "--exclude", "DerivedData",
+           "--exclude", ".remote-ios", "--exclude", ".DS_Store",
+           "-cf", "-", "-C", str(root), "."]
+    with subprocess.Popen(tar, stdout=subprocess.PIPE, env=env) as archive:
+        try:
+            run(shell(host, 'set -eu\nmkdir "$1/source"\ntar -xf - -C "$1/source"', job),
+                stdin=archive.stdout)
+        finally:
+            archive.stdout.close()
+        if archive.wait():
+            raise ValueError("Source archive creation failed.")
+
+
+def fetch(host, path, **kwargs):
+    return run(shell(host, 'cat "$1"', path), **kwargs)
+
+
+def build(args):
+    import plistlib
+
+    root = Path(args.source).resolve()
+    kind, container = source_container(root, args)
+    configuration = component(args.configuration)
+    app = component(args.app, ".app") if args.app else ""
+    output = (Path(args.output) if args.output else
+              Path(tempfile.gettempdir()) / f"remote-ios-build-{uuid.uuid4().hex[:12]}").resolve()
+    if output.exists() or output.is_symlink():
+        raise ValueError(f"Output already exists: {output}")
+    host = args.build_host
+    job = run(shell(host, 'mktemp -d "${TMPDIR:-/tmp}/remote-ios.XXXXXXXX"'),
+              capture_output=True, text=True).stdout.strip()
+    if not job.startswith("/") or "\n" in job or not Path(job).name.startswith("remote-ios."):
+        raise ValueError("Unexpected temporary directory on the build machine.")
+    try:
+        upload(root, host, job)
+        run(shell(host, BUILD, job, kind, container, args.scheme, configuration,
+                  args.team or "", "yes" if args.allow_provisioning_updates else "no", app),
+            stdout=sys.stderr)
+        source = fetch(host, f"{job}/source-root", capture_output=True,
+                       text=True).stdout.rstrip("\n")
+        info = plistlib.loads(fetch(host, f"{job}/Info.plist", capture_output=True).stdout)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=output.parent) as temporary:
+            staging = Path(temporary) / "artifact"
+            staging.mkdir()
+            archive = staging / "build.zip"
+            with archive.open("wb") as stream:
+                fetch(host, f"{job}/build.zip", stdout=stream)
+            with zipfile.ZipFile(archive) as bundle:
+                apps = {entry.split("/")[1] for entry in bundle.namelist()
+                        if entry.startswith("payload/") and entry.count("/") >= 2
+                        and entry.split("/")[1].endswith(".app")}
+                if len(apps) != 1:
+                    raise ValueError("The downloaded archive must contain one app.")
+                product = component(apps.pop(), ".app")
+                has_symbols = f"payload/{product}.dSYM/Contents/Info.plist" in bundle.namelist()
+            metadata = {
+                "app": product,
+                "bundle_id": info["CFBundleIdentifier"],
+                "bundle_version": info.get("CFBundleVersion"),
+                "url_schemes": [
+                    scheme for entry in info.get("CFBundleURLTypes", [])
+                    for scheme in entry.get("CFBundleURLSchemes", [])
+                ],
+                "executable": info["CFBundleExecutable"],
+                "remote_source_root": source,
+                "local_source_root": str(root),
+                "dsym": f"{product}.dSYM" if has_symbols else None,
+            }
+            (staging / "build.json").write_text(
+                json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            staging.rename(output)
+        print(output, flush=True)
+        return output
+    finally:
+        try:
+            run(shell(host, 'rm -rf -- "$1"', job))
+        except (OSError, subprocess.CalledProcessError) as error:
+            print(f"Could not remove build directory {job}: {error}", file=sys.stderr)
+
+
+def artifact(path):
+    return json.loads((path / "build.json").read_text(encoding="utf-8"))
+
+
+def install(args, path):
+    product = component(artifact(path)["app"], ".app")
+    with (path / "build.zip").open("rb") as stream:
+        run(shell(args.device_host, INSTALL, args.device, product), stdin=stream)
+
+
+def verify_installation(args, metadata):
+    bundle_id = metadata["bundle_id"]
+    if not re.fullmatch(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*", bundle_id):
+        raise ValueError(f"Invalid bundle identifier: {bundle_id!r}")
+    argv = ["xcrun", "devicectl", "device", "info", "apps", "--device", args.device,
+            "--filter", f'bundleIdentifier == "{bundle_id}"', "--json-output", "-"]
+    result = run(command(args.device_host, argv), capture_output=True, text=True)
+    version = metadata.get("bundle_version")
+    apps = json.loads(result.stdout)["result"]["apps"]
+    if not any(app["bundleIdentifier"] == bundle_id
+               and (version is None or app.get("bundleVersion") == version) for app in apps):
+        raise ValueError(f"Installed build was not found on the device: {bundle_id}")
+    print(f"Verified installation of {bundle_id}.", file=sys.stderr)
+
+
+def notify(args, *event):
+    argv = ["xcrun", "devicectl", "device", "process", "launch", "--device", args.device,
+            "--no-activate", "--terminate-existing", "--", args.bell_bundle_id, *event]
+    try:
+        run(command(args.device_host, argv), stdout=sys.stderr)
+    except (OSError, subprocess.CalledProcessError) as error:
+        print(f"Could not request the BuildBell notification: {error}", file=sys.stderr)
+    else:
+        print("BuildBell notification requested.", file=sys.stderr)
+
+
+def deploy(args):
+    stage = "build"
+    try:
+        path = build(args)
+        stage = "install"
+        metadata = artifact(path)
+        bundle_id = metadata["bundle_id"]
+        scheme = args.open_scheme
+        if scheme and scheme not in metadata["url_schemes"]:
+            raise ValueError(f"The app does not declare the URL scheme {scheme!r}.")
+        if scheme is None and bundle_id in metadata["url_schemes"]:
+            scheme = bundle_id
+        install(args, path)
+        stage = "verify"
+        verify_installation(args, metadata)
+    except WORKFLOW_ERRORS:
+        notify(args, "failed", stage, args.scheme)
+        raise
+
+    event = ["installed", bundle_id]
+    if scheme is not None:
+        event.append(scheme)
+    notify(args, *event)
+
+
+def launch(args, bundle_id):
+    argv = ["xcrun", "devicectl", "device", "process", "launch",
+            "--device", args.device, "--terminate-existing"]
+    if not args.no_console:
+        argv.append("--console")
+    # Replace the CLI process so interrupts reach the local devicectl or SSH.
+    argv = command(args.device_host, [*argv, "--", bundle_id])
+    os.execvp(argv[0], argv)
+
+
+def add_build(parser):
+    parser.add_argument("--build-host", help="SSH alias or user@host for the build Mac (omit to build locally)")
+    parser.add_argument("--source", default=".", help="Local source root to build")
+    container = parser.add_mutually_exclusive_group()
+    container.add_argument("--project")
+    container.add_argument("--workspace")
+    parser.add_argument("--scheme", required=True)
+    parser.add_argument("--configuration", default="Debug")
+    parser.add_argument("--team")
+    parser.add_argument("--allow-provisioning-updates", action="store_true")
+    parser.add_argument("--app", help="Product filename if the scheme builds multiple apps")
+    parser.add_argument("--output", help="New directory for the build artifact")
+
+
+def add_device(parser, require_id=True):
+    parser.add_argument("--device-host", help="SSH alias or user@host for the Mac with the iPhone")
+    if require_id:
+        parser.add_argument("--device", required=True, help="Identifier shown by devices")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="action", required=True)
+    add_build(commands.add_parser("build", help="Build and download a signed app"))
+    add_device(commands.add_parser("devices", help="List devices on the target Mac"), False)
+    installation = commands.add_parser("install", help="Install a downloaded build")
+    add_device(installation)
+    installation.add_argument("artifact", type=Path)
+    launcher = commands.add_parser("launch", help="Launch an installed app and stream its console")
+    add_device(launcher)
+    launcher.add_argument("bundle_id")
+    launcher.add_argument("--no-console", action="store_true")
+    workflow = commands.add_parser("run", help="Build, install and launch")
+    add_build(workflow)
+    add_device(workflow)
+    workflow.add_argument("--no-console", action="store_true")
+    deployer = commands.add_parser("deploy", help="Build, install, verify, and notify BuildBell")
+    add_build(deployer)
+    add_device(deployer)
+    deployer.add_argument("--bell-bundle-id", default="org.buildbell.BuildBell",
+                          help="Bundle ID of the installed BuildBell app")
+    deployer.add_argument("--open-scheme", help="Declared app launch scheme to open from the notification")
+    args = parser.parse_args()
+
+    if args.action == "devices":
+        run(command(args.device_host, ["xcrun", "devicectl", "list", "devices"]))
+    elif args.action == "build":
+        build(args)
+    elif args.action == "install":
+        install(args, args.artifact)
+    elif args.action == "launch":
+        launch(args, args.bundle_id)
+    elif args.action == "deploy":
+        deploy(args)
+    else:
+        path = build(args)
+        install(args, path)
+        launch(args, artifact(path)["bundle_id"])
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except WORKFLOW_ERRORS as error:
+        if isinstance(error, subprocess.CalledProcessError):
+            print(f"Command failed with exit status {error.returncode}.", file=sys.stderr)
+        else:
+            print(f"remote-ios: {error}", file=sys.stderr)
+        sys.exit(1)
+    except KeyboardInterrupt:
+        sys.exit(130)
