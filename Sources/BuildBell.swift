@@ -7,11 +7,31 @@ struct BuildBellView: View {
 
     var body: some View {
         VStack(spacing: 16) {
+            if let installedApp = delegate.installedApp {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 16)
+                        .fill(.quaternary)
+                    if let icon = installedApp.icon {
+                        Image(uiImage: icon)
+                            .resizable()
+                            .scaledToFit()
+                    } else {
+                        Image(systemName: "app")
+                            .font(.system(size: 30))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .frame(width: 64, height: 64)
+                .clipShape(RoundedRectangle(cornerRadius: 16))
+                .accessibilityHidden(true)
+            }
             Image(systemName: delegate.symbol)
                 .font(.system(size: 48))
                 .foregroundStyle(delegate.tint)
                 .accessibilityHidden(true)
-            Text("BuildBell").font(.title.bold())
+            Text(delegate.installedApp?.name ?? "BuildBell")
+                .font(.title.bold())
+                .multilineTextAlignment(.center)
             Text(delegate.displayMessage).multilineTextAlignment(.center)
             if delegate.needsNotificationPermission {
                 Text("Allow notifications in Settings to receive build and installation results.")
@@ -31,6 +51,20 @@ struct BuildBellView: View {
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .textSelection(.enabled)
+            }
+            if let url = delegate.installedApp?.url {
+                Button("Open App") {
+                    openURL(url) { accepted in
+                        delegate.setAppOpenFailed(!accepted)
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                if delegate.appOpenFailed {
+                    Text("Could not open the installed app.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
             }
             if let diagnostic = delegate.diagnostic {
                 VStack(alignment: .leading, spacing: 8) {
@@ -65,16 +99,24 @@ final class BellScene: UIResponder, UIWindowSceneDelegate {
     func sceneDidBecomeActive(_ scene: UIScene) {
         guard let app = UIApplication.shared.delegate as? BuildBell else { return }
         app.refreshNotificationPermission()
-        app.openPendingURL()
     }
 }
 
 @main
 final class BuildBell: UIResponder, UIApplicationDelegate, UNUserNotificationCenterDelegate, ObservableObject {
+    struct InstalledApp {
+        let name: String
+        let icon: UIImage?
+        let url: URL?
+    }
+
+    private static let appIconBase64Limit = 44_000
     @Published private var message: String?
     @Published private var notificationAuthorization: UNAuthorizationStatus?
     @Published private(set) var detail: String?
     @Published private(set) var diagnostic: String?
+    @Published private(set) var installedApp: InstalledApp?
+    @Published private(set) var appOpenFailed = false
     @Published private(set) var symbol = "bell.badge"
     @Published private(set) var tint: Color = .accentColor
 
@@ -108,17 +150,29 @@ final class BuildBell: UIResponder, UIApplicationDelegate, UNUserNotificationCen
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         center.delegate = self
         let args = CommandLine.arguments
+        let environment = ProcessInfo.processInfo.environment
+        var info: [String: String] = [:]
+        if let name = environment["BUILDBELL_APP_NAME"], !name.isEmpty {
+            info["appName"] = String(name.prefix(120))
+        }
+        if let icon = environment["BUILDBELL_APP_ICON"], icon.utf8.count <= Self.appIconBase64Limit {
+            info["icon"] = icon
+        }
+
         if [3, 4].contains(args.count), args[1] == "installed", Self.validID(args[2]) {
             let scheme = args.count == 4 && Self.validScheme(args[3]) ? args[3] : nil
-            var info = ["bundle": args[2]]
+            info["bundle"] = args[2]
             info["scheme"] = scheme
-            schedule(title: "Installation complete", detail: args[2], info: info)
+            let name = info["appName"] ?? Self.fallbackAppName(for: args[2])
+            schedule(appName: name, state: "Installation complete", info: info)
         } else if args.count == 4, args[1] == "failed", let stage = FailureStage(rawValue: args[2]) {
-            var info = ["failure": stage.rawValue]
-            if stage == .verify, let diagnostic = ProcessInfo.processInfo.environment["BUILDBELL_DIAGNOSTIC"] {
+            let scheme = String(args[3].prefix(120))
+            info["failure"] = stage.rawValue
+            info["detail"] = scheme
+            if stage == .verify, let diagnostic = environment["BUILDBELL_DIAGNOSTIC"] {
                 info["diagnostic"] = String(diagnostic.prefix(1200))
             }
-            schedule(title: stage.title, detail: String(args[3].prefix(120)), info: info)
+            schedule(appName: info["appName"] ?? scheme, state: stage.title, info: info)
         } else {
             center.requestAuthorization(options: [.alert, .sound]) { _, _ in
                 self.refreshNotificationPermission()
@@ -134,7 +188,6 @@ final class BuildBell: UIResponder, UIApplicationDelegate, UNUserNotificationCen
     }
 
     private var lastTap: UNNotification?
-    private var pendingURL: URL?
 
     func refreshNotificationPermission() {
         center.getNotificationSettings { settings in
@@ -144,11 +197,9 @@ final class BuildBell: UIResponder, UIApplicationDelegate, UNUserNotificationCen
         }
     }
 
-    func openPendingURL() {
-        guard let url = pendingURL, UIApplication.shared.connectedScenes.contains(where: { $0.activationState == .foregroundActive }) else { return }
-        pendingURL = nil
-        UIApplication.shared.open(url) { opened in
-            if !opened { self.status("Could not open the installed app.") }
+    func setAppOpenFailed(_ failed: Bool) {
+        DispatchQueue.main.async {
+            self.appOpenFailed = failed
         }
     }
 
@@ -165,16 +216,49 @@ final class BuildBell: UIResponder, UIApplicationDelegate, UNUserNotificationCen
         DispatchQueue.main.async { self.message = message }
     }
 
-    private func schedule(title: String, detail: String, info: [String: String]) {
+    private static func fallbackAppName(for bundle: String) -> String {
+        bundle.split(separator: ".").last.map(String.init) ?? bundle
+    }
+
+    private static func appIcon(_ encoded: String?) -> UIImage? {
+        guard let encoded, encoded.utf8.count <= appIconBase64Limit,
+              let data = Data(base64Encoded: encoded), let image = UIImage(data: data),
+              max(image.size.width, image.size.height) * image.scale <= 1024 else { return nil }
+        return image
+    }
+
+    private func schedule(appName: String, state: String, info: [String: String]) {
         let content = UNMutableNotificationContent()
-        content.title = title
-        content.body = detail
+        content.title = appName
+        content.body = state
         content.sound = .default
         content.userInfo = info
-        center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)) { error in
+        let identifier = UUID().uuidString
+        var attachmentFile: URL?
+        if let png = Self.appIcon(info["icon"])?.pngData() {
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent(identifier + ".png")
+            do {
+                try png.write(to: file, options: .atomic)
+                content.attachments = [try UNNotificationAttachment(identifier: "app-icon", url: file)]
+                attachmentFile = file
+            } catch {
+                try? FileManager.default.removeItem(at: file)
+            }
+        }
+        submitNotification(content, identifier: identifier, attachmentFile: attachmentFile)
+    }
+
+    private func submitNotification(_ content: UNMutableNotificationContent, identifier: String, attachmentFile: URL?) {
+        center.add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil)) { error in
+            if let attachmentFile {
+                try? FileManager.default.removeItem(at: attachmentFile)
+            }
             guard let error else { return }
             if (error as? UNError)?.code == .notificationsNotAllowed {
                 self.refreshNotificationPermission()
+            } else if attachmentFile != nil {
+                content.attachments = []
+                self.submitNotification(content, identifier: identifier, attachmentFile: nil)
             } else {
                 self.status(error.localizedDescription)
             }
@@ -197,13 +281,15 @@ final class BuildBell: UIResponder, UIApplicationDelegate, UNUserNotificationCen
         guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
         if let lastTap, lastTap.request.identifier == notification.request.identifier { return }
         lastTap = notification
-        pendingURL = nil
+        installedApp = nil
+        appOpenFailed = false
         let content = notification.request.content
-        detail = content.body
+        detail = nil
         diagnostic = nil
 
         if let rawStage = content.userInfo["failure"] as? String,
            let stage = FailureStage(rawValue: rawStage) {
+            detail = content.userInfo["detail"] as? String ?? content.body
             diagnostic = content.userInfo["diagnostic"] as? String
             message = stage.title
             symbol = "exclamationmark.triangle.fill"
@@ -215,10 +301,13 @@ final class BuildBell: UIResponder, UIApplicationDelegate, UNUserNotificationCen
         message = "Installation complete"
         symbol = "checkmark.circle.fill"
         tint = .green
+        var url: URL?
         if bundle != Bundle.main.bundleIdentifier,
            let scheme = content.userInfo["scheme"] as? String, Self.validScheme(scheme) {
-            pendingURL = URL(string: scheme + "://")
-            openPendingURL()
+            url = URL(string: scheme + "://")
         }
+        let icon = Self.appIcon(content.userInfo["icon"] as? String)
+        let name = content.userInfo["appName"] as? String ?? Self.fallbackAppName(for: bundle)
+        installedApp = InstalledApp(name: name, icon: icon, url: url)
     }
 }

@@ -24,9 +24,9 @@ Run `remote-ios deploy` to build, sign, and install the app, verify its bundle I
 
 The CLI uses `--bell-bundle-id` first, then the exported `BUILDBELL_BUNDLE_ID`, then `.env`. The CLI bundled in the BuildBell repository can also read the repository root’s `.env`. The default is `org.buildbell.BuildBell`.
 
-Opening the app from a success notification is optional and requires a URL scheme registered in each target app. In that app’s Xcode target, open **Info → URL Types** and enter the app’s bundle ID under **URL Schemes**. Rebuild and deploy the app before testing a new notification.
+The **Open App** button on the installation result screen requires a URL scheme registered in each target app. In that app’s Xcode target, open **Info → URL Types** and enter the app’s bundle ID under **URL Schemes**. Rebuild and deploy the app, then tap the new notification and tap **Open App**.
 
-`deploy` uses a registered scheme matching the bundle ID automatically. For a different registered custom scheme, pass its name without `://` with `--open-scheme`. With no matching scheme, the notification opens BuildBell to show the result. An undeclared or unsupported override also emits a warning.
+`deploy` uses a registered scheme matching the bundle ID automatically. For a different registered custom scheme, pass its name without `://` with `--open-scheme`. If a usable scheme is unavailable, the installation result appears without **Open App**. An undeclared or unsupported override also emits a warning.
 
 ## Build an artifact
 
@@ -44,7 +44,7 @@ python3 '<skill-directory>/scripts/remote-ios' launch \
   '<buildbell-bundle-id>' installed '<target-app-bundle-id>'
 ```
 
-To open the target app when the user taps this notification, append its registered URL scheme as the final argument.
+To show **Open App** on the result screen for this notification, append the target app’s registered URL scheme as the final argument.
 
 ## Diagnose a failure
 
