@@ -12,7 +12,11 @@ Some setup steps require you to interact with your iPhone. On Macs with Device H
 
 #### On your devices
 
-Connect your iPhone to the Mac that will install the app. If the iPhone asks whether to trust the Mac, tap **Trust**.
+**Start with USB.** Unlock your iPhone and connect it to the Mac that will install the app using a data-capable USB cable. If the Mac asks to allow the accessory, click **Allow**. On the iPhone, tap **Trust** when the **Trust This Computer?** alert appears and enter your passcode if prompted. If Xcode shows a **Pair** button for the iPhone, click it. [Apple’s guide to the trust alert](https://support.apple.com/en-us/109054)
+
+<img src="https://cdsassets.apple.com/live/7WUAS350/images/ios/ios-16-iphone-14-pro-trust-this-computer-prompt.png" alt="The iPhone’s Trust This Computer? alert, with Trust and Don’t Trust buttons" width="260">
+
+Once paired, the Mac can install and launch apps over Wi-Fi when both devices are on the same network, IPv6 is enabled, and the network allows them to communicate. A guest network may block communication between devices, and an unstable connection can interrupt an install. Keep the cable connected through the first setup test for the most reliable connection. See [how to verify Wi-Fi installation](#can-i-unplug-the-cable-and-install-over-wi-fi-without-ssh). [Apple’s guide to wired and wireless pairing](https://developer.apple.com/documentation/xcode/managing-your-simulated-and-physical-devices-in-device-hub)
 
 On your iPhone, open **Settings → Privacy & Security**, scroll down to **Security**, and tap **Developer Mode**. Turn it on, then tap **Turn On** again after the iPhone restarts. If the option is missing, start pairing the iPhone with Xcode. [Apple’s Developer Mode guide](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device)
 
