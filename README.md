@@ -34,6 +34,8 @@ Check that the Mac running the CLI has Python 3.8 or later and `tar`. Verify tha
 
 If your agent asks which development team to use for signing, tell it which team to select.
 
+To configure signing once for Xcode and the CLI, copy [`.env.sample`](.env.sample) to `.env` at the repository root. Set `BUILDBELL_BUNDLE_ID` to a unique bundle ID and `BUILDBELL_DEVELOPMENT_TEAM` to your 10-character Apple Developer team ID. Use plain, unquoted `KEY=value` entries. The public bundle ID is `org.buildbell.BuildBell`.
+
 For manual setup, open `BuildBell.xcodeproj` in Xcode and select **BuildBell** under **TARGETS**. Open **Signing & Capabilities** and choose your development team from the **Team** menu.
 
 ![The Team menu highlighted in Xcode’s Signing & Capabilities tab](docs/images/xcode-signing-team.png)
@@ -50,7 +52,7 @@ Build and sign the `BuildBell` scheme with the configured team, then install it 
 ./scripts/remote-ios install '<artifact-directory>' --device '<device-id>'
 ```
 
-Use the device ID from step 1. You can omit `--team` if a development team is already configured. If you changed BuildBell’s bundle ID, use it when launching BuildBell and pass it as `--bell-bundle-id` on subsequent `deploy` commands.
+Use the device ID from step 1. `--team` overrides the team in `.env`; omit it to use the local setting. For SSH builds of BuildBell, the CLI passes only the bundle ID and team ID to Xcode and leaves `.env` and `private/` on the local machine.
 
 ### 3. Allow notifications and verify the test notification
 
@@ -60,7 +62,7 @@ When BuildBell asks to send notifications, tap **Allow**. If you previously decl
 
 #### For your agent
 
-Launch BuildBell so iOS can show the notification permission prompt. Replace `<buildbell-bundle-id>` with the bundle ID of the installed app. The default is `org.buildbell.BuildBell`.
+Launch BuildBell so iOS can show the notification permission prompt. Replace `<buildbell-bundle-id>` with the bundle ID of the installed app, which is the ID in `.env` or `org.buildbell.BuildBell` by default.
 
 ```sh
 ./scripts/remote-ios launch --device '<device-id>' \\
@@ -75,7 +77,7 @@ After installing BuildBell and allowing notifications, run the [setup test](scri
 python3 scripts/check_setup.py --device '<device-id>'
 ```
 
-If you use a custom BuildBell bundle ID, add `--bell-bundle-id '<buildbell-bundle-id>'`.
+The setup test and `deploy` use the bundle ID in `.env` automatically. Use `--bell-bundle-id '<buildbell-bundle-id>'` to override it.
 
 The test checks the CLI environment, Xcode and CoreDevice, the iPhone connection, the BuildBell installation, and the request to send a test notification. If you specify another Mac, it also checks the SSH connection.
 
@@ -126,8 +128,6 @@ When building on another Mac, BuildBell transfers uncommitted changes and untrac
 
 Run the CLI test suite with `python3 -m unittest discover -s tests`.
 
-To enable the repository’s pre-commit hook, run `git config core.hooksPath .githooks`. The hook strips local signing settings from staged Xcode project files and blocks common credential files and patterns. If you set `git config buildbell.privateBundleId '<local-bundle-id>'`, it also replaces that ID with the public default in staged text files.
-
-The hook leaves your local files intact, so Git may still show your local signing values as unstaged changes after a commit. Review screenshots and other binary assets before staging them.
+To enable the repository’s pre-commit hook, run `git config core.hooksPath .githooks`. Git ignores the local `.env`, and the hook rejects it even if it is force-added. The hook also strips personal signing values saved by Xcode and replaces copies of your local bundle ID in staged text. Review screenshots and other binary assets before staging them.
 
 [MIT License](LICENSE)

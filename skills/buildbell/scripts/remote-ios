@@ -13,6 +13,8 @@ import tempfile
 import uuid
 import zipfile
 
+from buildbell_config import installed_bundle_id, is_buildbell_checkout, read_local_settings
+
 
 WORKFLOW_ERRORS = (OSError, ValueError, KeyError, zipfile.BadZipFile, subprocess.CalledProcessError)
 
@@ -26,12 +28,14 @@ configuration=$5
 team=$6
 provision=$7
 app_name=$8
+bundle_id=$9
 
 cd "$job/source"
 pwd -P > "$job/source-root"
 set -- "$container_type" "$container" -scheme "$scheme" -configuration "$configuration" \
   -destination 'generic/platform=iOS' -derivedDataPath "$job/DerivedData"
 if [ -n "$team" ]; then set -- "$@" "DEVELOPMENT_TEAM=$team"; fi
+if [ -n "$bundle_id" ]; then set -- "$@" "PRODUCT_BUNDLE_IDENTIFIER=$bundle_id"; fi
 if [ "$provision" = yes ]; then set -- "$@" -allowProvisioningUpdates; fi
 xcodebuild "$@" DEBUG_INFORMATION_FORMAT=dwarf-with-dsym build
 
@@ -109,11 +113,13 @@ def component(value, suffix=None):
     return value
 
 
-def upload(root, host, job):
+def upload(root, host, job, buildbell_checkout):
     env = dict(os.environ, COPYFILE_DISABLE="1")
     tar = ["tar", "--exclude", ".git", "--exclude", "DerivedData",
-           "--exclude", ".remote-ios", "--exclude", ".DS_Store",
-           "-cf", "-", "-C", str(root), "."]
+           "--exclude", ".remote-ios", "--exclude", ".DS_Store"]
+    if buildbell_checkout:
+        tar += ["--exclude", "./.env", "--exclude", "./private"]
+    tar += ["-cf", "-", "-C", str(root), "."]
     with subprocess.Popen(tar, stdout=subprocess.PIPE, env=env) as archive:
         try:
             run(shell(host, 'set -eu\nmkdir "$1/source"\ntar -xf - -C "$1/source"', job),
@@ -133,6 +139,10 @@ def build(args):
 
     root = Path(args.source).resolve()
     kind, container = source_container(root, args)
+    buildbell_checkout = is_buildbell_checkout(root)
+    settings = read_local_settings(root) if container == "./BuildBell.xcodeproj" and buildbell_checkout else {}
+    team = args.team or settings.get("BUILDBELL_DEVELOPMENT_TEAM", "")
+    bundle_id = settings.get("BUILDBELL_BUNDLE_ID", "")
     configuration = component(args.configuration)
     app = component(args.app, ".app") if args.app else ""
     output = (Path(args.output) if args.output else
@@ -145,9 +155,9 @@ def build(args):
     if not job.startswith("/") or "\n" in job or not Path(job).name.startswith("remote-ios."):
         raise ValueError("Unexpected temporary directory on the build machine.")
     try:
-        upload(root, host, job)
+        upload(root, host, job, buildbell_checkout)
         run(shell(host, BUILD, job, kind, container, args.scheme, configuration,
-                  args.team or "", "yes" if args.allow_provisioning_updates else "no", app),
+                  team, "yes" if args.allow_provisioning_updates else "no", app, bundle_id),
             stdout=sys.stderr)
         source = fetch(host, f"{job}/source-root", capture_output=True,
                        text=True).stdout.rstrip("\n")
@@ -302,8 +312,7 @@ def main():
     deployer = commands.add_parser("deploy", help="Build, install, verify, and notify BuildBell")
     add_build(deployer)
     add_device(deployer)
-    deployer.add_argument("--bell-bundle-id", default="org.buildbell.BuildBell",
-                          help="Bundle ID of the installed BuildBell app")
+    deployer.add_argument("--bell-bundle-id", help="Bundle ID of the installed BuildBell app")
     deployer.add_argument("--open-scheme", help="Declared app launch scheme to open from the notification")
     args = parser.parse_args()
 
@@ -316,6 +325,7 @@ def main():
     elif args.action == "launch":
         launch(args, args.bundle_id)
     elif args.action == "deploy":
+        args.bell_bundle_id = args.bell_bundle_id or installed_bundle_id()
         deploy(args)
     else:
         path = build(args)

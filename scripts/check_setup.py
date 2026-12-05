@@ -7,7 +7,8 @@ import shutil
 import subprocess
 import sys
 
-from request_test_notification import DEFAULT_BELL_BUNDLE_ID, command_on_mac, notification_command
+from buildbell_config import installed_bundle_id
+from request_test_notification import command_on_mac, notification_command
 
 
 class SetupCheckFailed(Exception):
@@ -68,7 +69,7 @@ def main():
     parser.add_argument("--build-host", help="SSH alias or user@host for the build Mac (omit to check local Xcode)")
     parser.add_argument("--device-host", help="SSH alias or user@host for the Mac paired with the iPhone")
     parser.add_argument("--device", required=True, help="iPhone identifier shown by remote-ios devices")
-    parser.add_argument("--bell-bundle-id", default=DEFAULT_BELL_BUNDLE_ID, help="Installed BuildBell bundle ID")
+    parser.add_argument("--bell-bundle-id", help="Installed BuildBell bundle ID")
     args = parser.parse_args()
 
     try:
@@ -90,10 +91,12 @@ def main():
         apps = check(f"iPhone connection ({args.device})",
                      "Unlock the iPhone, check pairing and Developer Mode, then verify the ID with remote-ios devices.",
                      lambda: list_installed_apps(args))
+        bundle_id = check("BuildBell configuration", "Check .env or pass the installed app ID with --bell-bundle-id.",
+                          lambda: args.bell_bundle_id or installed_bundle_id())
         check("BuildBell installation", "Install BuildBell using the README, or pass its actual ID with --bell-bundle-id.",
-              lambda: check_buildbell(apps, args.bell_bundle_id))
+              lambda: check_buildbell(apps, bundle_id))
         check("Test notification request", "Check that the iPhone is unlocked and reachable and that BuildBell opens on it.",
-              lambda: run(notification_command(args.device, args.device_host, args.bell_bundle_id)))
+              lambda: run(notification_command(args.device, args.device_host, bundle_id)))
     except SetupCheckFailed:
         return 1
 

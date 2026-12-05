@@ -4,3 +4,4 @@ xcuserdata/
 *.xcuserstate
 __pycache__/
 private/
+/.env

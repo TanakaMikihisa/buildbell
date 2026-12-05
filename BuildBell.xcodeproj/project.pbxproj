@@ -14,6 +14,7 @@
 /* Begin PBXFileReference section */
 		0319593695299AA63C6510F1 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		238C59EC2C6451863E1AEEC2 /* BuildBell.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = BuildBell.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		46178514A28DBD437CE239C3 /* BuildBell.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = BuildBell.xcconfig; sourceTree = "<group>"; };
 		CDBF4517ADA0E647ACD81416 /* BuildBell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BuildBell.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -21,6 +22,7 @@
 		2AEC7A51B97402EE2849B389 = {
 			isa = PBXGroup;
 			children = (
+				985CBDA54112BBFCCA84EDFF /* Config */,
 				BEA9EC0A51F0D36FF41A1AF5 /* Sources */,
 				5C0B532DCCDA525A35CDD19C /* Products */,
 			);
@@ -32,6 +34,14 @@
 				238C59EC2C6451863E1AEEC2 /* BuildBell.app */,
 			);
 			name = Products;
+			sourceTree = "<group>";
+		};
+		985CBDA54112BBFCCA84EDFF /* Config */ = {
+			isa = PBXGroup;
+			children = (
+				46178514A28DBD437CE239C3 /* BuildBell.xcconfig */,
+			);
+			path = Config;
 			sourceTree = "<group>";
 		};
 		BEA9EC0A51F0D36FF41A1AF5 /* Sources */ = {
@@ -74,6 +84,7 @@
 				LastUpgradeCheck = 1430;
 				TargetAttributes = {
 					EE13F557EBF54B68585D4677 = {
+						DevelopmentTeam = "$(BUILDBELL_DEVELOPMENT_TEAM)";
 					};
 				};
 			};
@@ -184,6 +195,7 @@
 		};
 		A99875D05696A551EBEE209B /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = 46178514A28DBD437CE239C3 /* BuildBell.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
@@ -196,7 +208,6 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = org.buildbell.BuildBell;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
@@ -260,6 +271,7 @@
 		};
 		BC522805AF69D4369B73C65F /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = 46178514A28DBD437CE239C3 /* BuildBell.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
@@ -272,7 +284,6 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = org.buildbell.BuildBell;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};

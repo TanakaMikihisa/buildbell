@@ -6,8 +6,7 @@ import shlex
 import subprocess
 import sys
 
-
-DEFAULT_BELL_BUNDLE_ID = "org.buildbell.BuildBell"
+from buildbell_config import installed_bundle_id
 
 
 def command_on_mac(host, arguments):
@@ -28,12 +27,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device", required=True, help="iPhone identifier shown by remote-ios devices")
     parser.add_argument("--device-host", help="SSH alias or user@host for the Mac paired with the iPhone")
-    parser.add_argument("--bell-bundle-id", default=DEFAULT_BELL_BUNDLE_ID, help="Installed BuildBell bundle ID")
+    parser.add_argument("--bell-bundle-id", help="Installed BuildBell bundle ID")
     args = parser.parse_args()
 
     try:
-        subprocess.run(notification_command(args.device, args.device_host, args.bell_bundle_id), check=True)
-    except (OSError, subprocess.CalledProcessError) as error:
+        bundle_id = args.bell_bundle_id or installed_bundle_id()
+        subprocess.run(notification_command(args.device, args.device_host, bundle_id), check=True)
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f"Could not request the BuildBell test notification: {error}", file=sys.stderr)
         return 1
 
