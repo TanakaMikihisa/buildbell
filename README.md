@@ -47,7 +47,7 @@ Set a unique bundle ID if signing requires one. Select your iPhone as the run de
 Build and sign the `BuildBell` scheme with the configured team, then install it on the selected iPhone. Pass the artifact directory printed by `build` to `install`. After installation, run `xcrun devicectl device info apps` on the Mac connected to the iPhone and verify that BuildBell’s bundle ID appears in the list.
 
 ```sh
-./scripts/remote-ios build --source . --project BuildBell.xcodeproj \\
+./scripts/remote-ios build --source . --project BuildBell.xcodeproj \
   --scheme BuildBell --team '<team-id>'
 ./scripts/remote-ios install '<artifact-directory>' --device '<device-id>'
 ```
@@ -65,7 +65,7 @@ When BuildBell asks to send notifications, tap **Allow**. If you previously decl
 Launch BuildBell so iOS can show the notification permission prompt. Replace `<buildbell-bundle-id>` with the bundle ID of the installed app, which is the ID in `.env` or `org.buildbell.BuildBell` by default.
 
 ```sh
-./scripts/remote-ios launch --device '<device-id>' \\
+./scripts/remote-ios launch --device '<device-id>' \
   --no-console '<buildbell-bundle-id>'
 ```
 
@@ -94,8 +94,8 @@ To let an AI agent handle deployments, copy the entire [BuildBell skill director
 Find your iPhone’s device ID with `./scripts/remote-ios devices`, then run:
 
 ```sh
-./scripts/remote-ios deploy \\
-  --source ./MyApp --project MyApp.xcodeproj --scheme MyApp \\
+./scripts/remote-ios deploy \
+  --source ./MyApp --project MyApp.xcodeproj --scheme MyApp \
   --device '<device-id>'
 ```
 
@@ -113,8 +113,8 @@ Enable **Remote Login** on the remote Mac and configure access from the machine 
 This example specifies both the build Mac and the Mac connected to the iPhone.
 
 ```sh
-./scripts/remote-ios deploy \\
-  --source ./MyApp --project MyApp.xcodeproj --scheme MyApp \\
+./scripts/remote-ios deploy \
+  --source ./MyApp --project MyApp.xcodeproj --scheme MyApp \
   --build-host builder-mac --device-host desk-mac --device '<device-id>'
 ```
 
