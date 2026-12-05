@@ -68,7 +68,7 @@ Use the device ID from step 1. To override the configured signing team, pass `--
 
 #### On your iPhone
 
-When BuildBell asks to send notifications, tap **Allow**. If you previously declined, enable notifications for BuildBell in **Settings**. After the test runs, confirm that **Installation complete** appears on the iPhone.
+When BuildBell asks to send notifications, tap **Allow**. If notifications are off, tap **Open Notification Settings** in BuildBell and turn on **Allow Notifications**. Return to BuildBell and look for **Ready to receive notifications.** After the test runs, confirm that **Installation complete** appears on the iPhone.
 
 #### For your agent
 
@@ -93,7 +93,7 @@ The test checks the CLI environment, Xcode and CoreDevice, the iPhone connection
 
 On failure, the test stops and prints `[FAIL]` with the step name, details, and a `Next step` suggestion. It exits with status `1`. For example, if you see `[FAIL] BuildBell installation`, install BuildBell on the selected iPhone or rerun the test with the installed app’s bundle ID.
 
-Exit status `0` means CoreDevice accepted the request. Setup is complete when **Installation complete** appears on the iPhone. If it does not appear, allow notifications for BuildBell in **Settings** and rerun the test. Use the deployment steps below to verify that you can also build and sign the app you want to deploy.
+Exit status `0` means CoreDevice accepted the request. Setup is complete when **Installation complete** appears on the iPhone. If it does not appear, open BuildBell and check whether it shows **Open Notification Settings**. Enable notifications if prompted, then rerun the test. Use the deployment steps below to verify that you can also build and sign the app you want to deploy.
 
 ## Deploy your app
 

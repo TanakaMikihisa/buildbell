@@ -2,6 +2,7 @@ import SwiftUI
 import UserNotifications
 
 struct BuildBellView: View {
+    @Environment(\.openURL) private var openURL
     @ObservedObject var delegate: BuildBell
 
     var body: some View {
@@ -11,7 +12,19 @@ struct BuildBellView: View {
                 .foregroundStyle(delegate.tint)
                 .accessibilityHidden(true)
             Text("BuildBell").font(.title.bold())
-            Text(delegate.message).multilineTextAlignment(.center)
+            Text(delegate.displayMessage).multilineTextAlignment(.center)
+            if delegate.needsNotificationPermission {
+                Text("Allow notifications in Settings to receive build and installation results.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                Button("Open Notification Settings") {
+                    if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
+                        openURL(url)
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+            }
             if let detail = delegate.detail {
                 Text(detail)
                     .font(.callout)
@@ -50,17 +63,34 @@ final class BellScene: UIResponder, UIWindowSceneDelegate {
     }
 
     func sceneDidBecomeActive(_ scene: UIScene) {
-        (UIApplication.shared.delegate as? BuildBell)?.openPendingURL()
+        guard let app = UIApplication.shared.delegate as? BuildBell else { return }
+        app.refreshNotificationPermission()
+        app.openPendingURL()
     }
 }
 
 @main
 final class BuildBell: UIResponder, UIApplicationDelegate, UNUserNotificationCenterDelegate, ObservableObject {
-    @Published private(set) var message = "Build and install notifications"
+    @Published private var message: String?
+    @Published private var notificationAuthorization: UNAuthorizationStatus?
     @Published private(set) var detail: String?
     @Published private(set) var diagnostic: String?
     @Published private(set) var symbol = "bell.badge"
     @Published private(set) var tint: Color = .accentColor
+
+    var displayMessage: String {
+        if let message { return message }
+        switch notificationAuthorization {
+        case .authorized, .provisional, .ephemeral:
+            return "Ready to receive notifications."
+        default:
+            return "Build and install notifications"
+        }
+    }
+
+    var needsNotificationPermission: Bool {
+        notificationAuthorization == .denied || notificationAuthorization == .notDetermined
+    }
 
     private enum FailureStage: String {
         case build, install, verify
@@ -90,11 +120,8 @@ final class BuildBell: UIResponder, UIApplicationDelegate, UNUserNotificationCen
             }
             schedule(title: stage.title, detail: String(args[3].prefix(120)), info: info)
         } else {
-            center.requestAuthorization(options: [.alert, .sound]) { allowed, _ in
-                DispatchQueue.main.async {
-                    guard self.lastTap == nil else { return }
-                    self.message = allowed ? "Ready to receive notifications." : "Allow notifications for BuildBell in Settings."
-                }
+            center.requestAuthorization(options: [.alert, .sound]) { _, _ in
+                self.refreshNotificationPermission()
             }
         }
         return true
@@ -108,6 +135,14 @@ final class BuildBell: UIResponder, UIApplicationDelegate, UNUserNotificationCen
 
     private var lastTap: UNNotification?
     private var pendingURL: URL?
+
+    func refreshNotificationPermission() {
+        center.getNotificationSettings { settings in
+            DispatchQueue.main.async {
+                self.notificationAuthorization = settings.authorizationStatus
+            }
+        }
+    }
 
     func openPendingURL() {
         guard let url = pendingURL, UIApplication.shared.connectedScenes.contains(where: { $0.activationState == .foregroundActive }) else { return }
@@ -137,7 +172,12 @@ final class BuildBell: UIResponder, UIApplicationDelegate, UNUserNotificationCen
         content.sound = .default
         content.userInfo = info
         center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)) { error in
-            if let error { self.status(error.localizedDescription) }
+            guard let error else { return }
+            if (error as? UNError)?.code == .notificationsNotAllowed {
+                self.refreshNotificationPermission()
+            } else {
+                self.status(error.localizedDescription)
+            }
         }
     }
 
