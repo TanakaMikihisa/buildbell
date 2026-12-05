@@ -2,11 +2,17 @@
 """Ask an installed BuildBell app to schedule a test notification."""
 
 import argparse
+from pathlib import Path
 import shlex
 import subprocess
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "buildbell" / "scripts"))
 from buildbell_config import installed_bundle_id
+
+
+def notification_bundle_id(override):
+    return override or installed_bundle_id()
 
 
 def command_on_mac(host, arguments):
@@ -31,7 +37,7 @@ def main():
     args = parser.parse_args()
 
     try:
-        bundle_id = args.bell_bundle_id or installed_bundle_id()
+        bundle_id = notification_bundle_id(args.bell_bundle_id)
         subprocess.run(notification_command(args.device, args.device_host, bundle_id), check=True)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f"Could not request the BuildBell test notification: {error}", file=sys.stderr)

@@ -89,11 +89,10 @@ class RemoteIOS(unittest.TestCase):
         self.host_tmp.mkdir()
         bin_path = self.root / "bin"
         bin_path.mkdir()
-        fake = bin_path / "fake"
-        fake.write_text(FAKE_TOOL)
-        fake.chmod(0o755)
         for name in ("ssh", "xcodebuild", "codesign", "ditto", "xcrun"):
-            (bin_path / name).symlink_to(fake)
+            fake = bin_path / name
+            fake.write_text(FAKE_TOOL)
+            fake.chmod(0o755)
         self.env = dict(os.environ, PATH=f"{bin_path}:{os.environ['PATH']}",
                         TMPDIR=str(self.host_tmp), TOOL_LOG=str(self.log),
                         BUILDBELL_BUNDLE_ID="org.buildbell.BuildBell")

@@ -1,1 +1,11 @@
-../skills/buildbell/scripts/remote-ios
+#!/usr/bin/env python3
+"""Run the CLI bundled with the BuildBell skill."""
+
+import os
+from pathlib import Path
+import sys
+
+
+if __name__ == "__main__":
+    cli = Path(__file__).resolve().parents[1] / "skills" / "buildbell" / "scripts" / "remote-ios"
+    os.execv(sys.executable, [sys.executable, str(cli), *sys.argv[1:]])
