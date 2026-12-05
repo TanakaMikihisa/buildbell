@@ -14,7 +14,7 @@
 
 ## Pull requests and history
 
-- Target `main` and use `<prefix>: <English summary>` as the title. Use `## Summary` and `## Implementation` with 1–3 lines each. Say which checks were skipped, why, and what remains to verify.
+- Target `main` and use `<prefix>: <English summary>` as the title. Follow the [PR template](../../.github/pull_request_template.md) and keep each section brief.
 - If an issue is found later, confirm before renaming the branch to include its number. Confirm whether to link the issue and close it on merge. Follow any instructions the user already gave.
 - Before opening a PR, review commits from the merge base. Consolidate unpublished revisions for the same change and keep independent changes separate. Before rewriting unpublished history, record the branch tip and preserve staged, unstaged, and untracked work. Compare the full PR diff against the same base afterward.
 - Rebase unpublished branches as needed. On published or shared branches, use new commits or reverts for fixes and a merge commit to bring in `main`. Keep review fixes on the same branch and PR. If published history needs restructuring, cherry-pick the required commits onto a fresh branch from `main` and switch to a new PR.
