@@ -13,10 +13,13 @@ import tempfile
 import uuid
 import zipfile
 
-from buildbell_config import installed_bundle_id, is_buildbell_checkout, read_local_settings
+from buildbell_config import installed_bundle_id, is_buildbell_checkout, read_local_settings, skill_settings
 
 
 WORKFLOW_ERRORS = (OSError, ValueError, KeyError, zipfile.BadZipFile, subprocess.CalledProcessError)
+NOTIFICATION_FAILED = 3
+# Match BuildBell.validScheme in Sources/BuildBell.swift.
+RESERVED_SCHEMES = {"http", "https", "file", "tel", "sms", "mailto", "shortcuts", "data", "javascript"}
 
 BUILD = r'''
 set -eu
@@ -83,6 +86,17 @@ def run(argv, **kwargs):
     return subprocess.run(argv, check=True, **kwargs)
 
 
+def error_detail(error):
+    if isinstance(error, subprocess.CalledProcessError):
+        for output in (error.stderr, error.stdout):
+            if output and output.strip():
+                if isinstance(output, bytes):
+                    return output.decode(errors="replace").strip()
+                return output.strip()
+        return f"Command failed with exit status {error.returncode}."
+    return str(error)
+
+
 def source_container(root, args):
     selected = args.project or args.workspace
     if selected:
@@ -118,7 +132,7 @@ def upload(root, host, job, buildbell_checkout):
     tar = ["tar", "--exclude", ".git", "--exclude", "DerivedData",
            "--exclude", ".remote-ios", "--exclude", ".DS_Store"]
     if buildbell_checkout:
-        tar += ["--exclude", "./.env", "--exclude", "./private"]
+        tar += ["--exclude", "./.env", "--exclude", "./skills/buildbell/.env", "--exclude", "./private"]
     tar += ["-cf", "-", "-C", str(root), "."]
     with subprocess.Popen(tar, stdout=subprocess.PIPE, env=env) as archive:
         try:
@@ -220,22 +234,44 @@ def verify_installation(args, metadata):
             "--filter", f'bundleIdentifier == "{bundle_id}"', "--json-output", "-"]
     result = run(command(args.device_host, argv), capture_output=True, text=True)
     version = metadata.get("bundle_version")
-    apps = json.loads(result.stdout)["result"]["apps"]
-    if not any(app["bundleIdentifier"] == bundle_id
+    document = json.loads(result.stdout)
+    response = document.get("result") if isinstance(document, dict) else None
+    apps = response.get("apps") if isinstance(response, dict) else None
+    if not isinstance(apps, list) or any(not isinstance(app, dict) for app in apps):
+        raise ValueError("devicectl returned an unexpected application list.")
+    if not any(app.get("bundleIdentifier") == bundle_id
                and (version is None or app.get("bundleVersion") == version) for app in apps):
         raise ValueError(f"Installed build was not found on the device: {bundle_id}")
     print(f"Verified installation of {bundle_id}.", file=sys.stderr)
 
 
-def notify(args, *event):
+def notify(args, *event, diagnostic=None):
     argv = ["xcrun", "devicectl", "device", "process", "launch", "--device", args.device,
-            "--no-activate", "--terminate-existing", "--", args.bell_bundle_id, *event]
+            "--no-activate", "--terminate-existing"]
+    if diagnostic:
+        diagnostic = diagnostic.replace("\0", "")[:1200]
+        argv += ["--environment-variables", json.dumps({"BUILDBELL_DIAGNOSTIC": diagnostic})]
+    argv += ["--", args.bell_bundle_id, *event]
     try:
         run(command(args.device_host, argv), stdout=sys.stderr)
     except (OSError, subprocess.CalledProcessError) as error:
-        print(f"Could not request the BuildBell notification: {error}", file=sys.stderr)
-    else:
-        print("BuildBell notification requested.", file=sys.stderr)
+        print(f"Could not request the BuildBell notification: {error_detail(error)}", file=sys.stderr)
+        return False
+    print("BuildBell notification requested.", file=sys.stderr)
+    return True
+
+
+def open_scheme(requested, metadata):
+    scheme = requested if requested is not None else metadata["bundle_id"]
+    declared = scheme in metadata["url_schemes"]
+    supported = re.fullmatch(r"[a-zA-Z][a-zA-Z0-9.+-]*", scheme) and scheme.lower() not in RESERVED_SCHEMES
+    if declared and supported:
+        return scheme
+    if requested is not None:
+        reason = "the app does not declare it" if not declared else "BuildBell does not support it"
+        print(f"Warning: Ignoring --open-scheme {scheme!r} because {reason}. "
+              "The notification will show the result in BuildBell.", file=sys.stderr)
+    return None
 
 
 def deploy(args):
@@ -245,31 +281,33 @@ def deploy(args):
         stage = "install"
         metadata = artifact(path)
         bundle_id = metadata["bundle_id"]
-        scheme = args.open_scheme
-        if scheme and scheme not in metadata["url_schemes"]:
-            raise ValueError(f"The app does not declare the URL scheme {scheme!r}.")
-        if scheme is None and bundle_id in metadata["url_schemes"]:
-            scheme = bundle_id
+        scheme = open_scheme(args.open_scheme, metadata)
         install(args, path)
         stage = "verify"
         verify_installation(args, metadata)
-    except WORKFLOW_ERRORS:
-        notify(args, "failed", stage, args.scheme)
+    except WORKFLOW_ERRORS as error:
+        diagnostic = error_detail(error) if stage == "verify" else None
+        notify(args, "failed", stage, args.scheme, diagnostic=diagnostic)
         raise
 
     event = ["installed", bundle_id]
     if scheme is not None:
         event.append(scheme)
-    notify(args, *event)
+    if not notify(args, *event):
+        print("The app was installed and verified. The notification request failed.", file=sys.stderr)
+        return NOTIFICATION_FAILED
+    return 0
 
 
-def launch(args, bundle_id):
+def launch(args, bundle_id, application_arguments=(), no_activate=False):
     argv = ["xcrun", "devicectl", "device", "process", "launch",
             "--device", args.device, "--terminate-existing"]
     if not args.no_console:
         argv.append("--console")
+    if no_activate:
+        argv.append("--no-activate")
     # Replace the CLI process so interrupts reach the local devicectl or SSH.
-    argv = command(args.device_host, [*argv, "--", bundle_id])
+    argv = command(args.device_host, [*argv, "--", bundle_id, *application_arguments])
     os.execvp(argv[0], argv)
 
 
@@ -305,6 +343,8 @@ def main():
     add_device(launcher)
     launcher.add_argument("bundle_id")
     launcher.add_argument("--no-console", action="store_true")
+    launcher.add_argument("--no-activate", action="store_true", help="Launch without bringing the app to the foreground")
+    launcher.add_argument("app_arguments", nargs="*", help="Arguments passed to the app. Use -- before arguments starting with a dash.")
     workflow = commands.add_parser("run", help="Build, install and launch")
     add_build(workflow)
     add_device(workflow)
@@ -315,6 +355,7 @@ def main():
     deployer.add_argument("--bell-bundle-id", help="Bundle ID of the installed BuildBell app")
     deployer.add_argument("--open-scheme", help="Declared app launch scheme to open from the notification")
     args = parser.parse_args()
+    settings = skill_settings()
 
     if args.action == "devices":
         run(command(args.device_host, ["xcrun", "devicectl", "list", "devices"]))
@@ -323,10 +364,10 @@ def main():
     elif args.action == "install":
         install(args, args.artifact)
     elif args.action == "launch":
-        launch(args, args.bundle_id)
+        launch(args, args.bundle_id, args.app_arguments, args.no_activate)
     elif args.action == "deploy":
-        args.bell_bundle_id = args.bell_bundle_id or installed_bundle_id()
-        deploy(args)
+        args.bell_bundle_id = args.bell_bundle_id or installed_bundle_id(settings)
+        return deploy(args)
     else:
         path = build(args)
         install(args, path)
@@ -335,12 +376,9 @@ def main():
 
 if __name__ == "__main__":
     try:
-        main()
+        sys.exit(main())
     except WORKFLOW_ERRORS as error:
-        if isinstance(error, subprocess.CalledProcessError):
-            print(f"Command failed with exit status {error.returncode}.", file=sys.stderr)
-        else:
-            print(f"remote-ios: {error}", file=sys.stderr)
+        print(f"remote-ios: {error_detail(error)}", file=sys.stderr)
         sys.exit(1)
     except KeyboardInterrupt:
         sys.exit(130)

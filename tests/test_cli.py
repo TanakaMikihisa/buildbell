@@ -3,12 +3,15 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
 
 CLI = Path(__file__).resolve().parents[1] / "scripts" / "remote-ios"
+SKILL_SCRIPTS = CLI.parents[1] / "skills" / "buildbell" / "scripts"
 FAKE_TOOL = r'''#!/usr/bin/env python3
 import json
 import os
@@ -33,6 +36,7 @@ elif tool == "xcodebuild":
     assert not Path(".git").exists()
     if Path(args[1]).name == "BuildBell.xcodeproj":
         assert not Path(".env").exists()
+        assert not Path("skills/buildbell/.env").exists()
         assert not Path("private").exists()
     product_dir = Path(args[args.index("-derivedDataPath") + 1]) / "Build/Products/Debug-iphoneos"
     app = product_dir / "Example.app"
@@ -41,7 +45,7 @@ elif tool == "xcodebuild":
         "CFBundleIdentifier": "dev.example.test",
         "CFBundleExecutable": "Example",
         "CFBundleVersion": "3",
-        "CFBundleURLTypes": [{"CFBundleURLSchemes": ["dev.example.test"]}],
+        "CFBundleURLTypes": [{"CFBundleURLSchemes": ["dev.example.test", "https"]}],
     }
     (app / "Info.plist").write_bytes(plistlib.dumps(info, fmt=plistlib.FMT_BINARY))
     dsym = product_dir / "Example.app.dSYM/Contents"
@@ -63,13 +67,17 @@ elif tool == "xcrun":
     if args[1:4] == ["device", "install", "app"]:
         assert (Path(args[-1]) / "Info.plist").is_file()
     elif args[1:4] == ["device", "info", "apps"]:
+        if os.getenv("FAIL_VERIFY"):
+            print("Pairing failed: reconnect the iPhone.\nCoreDevice rejected the request.", file=sys.stderr)
+            sys.exit(5)
         version = "2" if os.getenv("STALE_INSTALL") else "3"
         print(json.dumps({"result": {"apps": [
             {"bundleIdentifier": "dev.example.test", "bundleVersion": version}
         ]}}))
     elif args[1:4] == ["device", "process", "launch"]:
-        if "org.buildbell.BuildBell" not in args:
-            assert args[-1] == "dev.example.test"
+        if os.getenv("FAIL_NOTIFY"):
+            print("Could not start BuildBell on the iPhone.", file=sys.stderr)
+            sys.exit(7)
 '''
 
 
@@ -123,6 +131,7 @@ class RemoteIOS(unittest.TestCase):
         self.assertIn("device id", install)
         self.assertIn("device id", launch)
         self.assertNotIn("--console", launch)
+        self.assertEqual(launch[-1], "dev.example.test")
         self.assertEqual(list(self.host_tmp.iterdir()), [])
 
     def test_local_deploy_verifies_before_notifying_without_ssh(self):
@@ -146,6 +155,9 @@ class RemoteIOS(unittest.TestCase):
         (self.source / ".env").write_text(
             "BUILDBELL_BUNDLE_ID=dev.example.bell\nBUILDBELL_DEVELOPMENT_TEAM=EXAMPLETEA\n"
         )
+        skill = self.source / "skills" / "buildbell"
+        skill.mkdir(parents=True)
+        (skill / ".env").write_text("BUILDBELL_BUNDLE_ID=dev.example.bell\n")
         (self.source / "private").mkdir()
         result = self.cli("build", *self.build_args)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -167,6 +179,75 @@ class RemoteIOS(unittest.TestCase):
         self.assertIn("Installed build was not found", result.stderr)
         calls = [json.loads(entry) for entry in self.log.read_text().splitlines()]
         self.assertEqual(calls[-1][-3:], ["failed", "verify", "Example's iPhone Scheme"])
+
+    def test_deploy_returns_notification_failure_after_verifying_installation(self):
+        result = self.cli("deploy", *self.build_args, "--device", "device-id", FAIL_NOTIFY="1")
+        self.assertEqual(result.returncode, 3)
+        self.assertIn("Verified installation of dev.example.test.", result.stderr)
+        self.assertIn("Could not start BuildBell on the iPhone.", result.stderr)
+        self.assertNotIn("BuildBell notification requested.", result.stderr)
+
+    def test_deploy_shows_verification_diagnostic_even_if_notification_fails(self):
+        result = self.cli("deploy", *self.build_args, "--device-host", "device-mac",
+                          "--device", "device-id", FAIL_VERIFY="1", FAIL_NOTIFY="1")
+        self.assertEqual(result.returncode, 1)
+        detail = "Pairing failed: reconnect the iPhone.\nCoreDevice rejected the request."
+        self.assertIn(detail, result.stderr)
+        _, verify, notify = [json.loads(entry) for entry in self.log.read_text().splitlines()
+                             if entry.startswith('["xcrun"')]
+        self.assertIn("info", verify)
+        environment = json.loads(notify[notify.index("--environment-variables") + 1])
+        self.assertEqual(environment, {"BUILDBELL_DIAGNOSTIC": detail})
+        self.assertEqual(notify[-3:], ["failed", "verify", "Example's iPhone Scheme"])
+
+    def test_deploy_ignores_open_scheme_that_cannot_launch_target(self):
+        for scheme in ("unregistered", "https"):
+            with self.subTest(scheme=scheme):
+                result = self.cli("deploy", *self.build_args, "--output", str(self.root / scheme),
+                                  "--device", "device-id", "--open-scheme", scheme)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("Verified installation of dev.example.test.", result.stderr)
+                self.assertIn(f"Ignoring --open-scheme {scheme!r}", result.stderr)
+                notify = json.loads(self.log.read_text().splitlines()[-1])
+                self.assertEqual(notify[-3:], ["org.buildbell.BuildBell", "installed", "dev.example.test"])
+
+    def test_launch_passes_arguments_to_buildbell_over_ssh(self):
+        result = self.cli("launch", "--device", "device-id", "--device-host", "device-mac",
+                          "--no-console", "--no-activate", "org.buildbell.BuildBell",
+                          "installed", "dev.example.test")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        launch = json.loads(self.log.read_text().splitlines()[-1])
+        self.assertIn("--no-activate", launch)
+        self.assertNotIn("--console", launch)
+        self.assertEqual(launch[-4:], ["--", "org.buildbell.BuildBell", "installed", "dev.example.test"])
+
+        result = self.cli("launch", "--device", "device-id", "--no-console",
+                          "dev.example.test", "--", "--literal")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        launch = json.loads(self.log.read_text().splitlines()[-1])
+        self.assertEqual(launch[-3:], ["--", "dev.example.test", "--literal"])
+
+    def test_copied_skill_requires_and_uses_env_beside_skill(self):
+        skill = self.root / "copied-skill"
+        scripts = skill / "scripts"
+        scripts.mkdir(parents=True)
+        for name in ("remote-ios", "buildbell_config.py"):
+            shutil.copyfile(SKILL_SCRIPTS / name, scripts / name)
+        cli = [sys.executable, str(scripts / "remote-ios")]
+        environment = dict(self.env, BUILDBELL_BUNDLE_ID="")
+        result = subprocess.run([*cli, "devices"], cwd=self.source, env=environment,
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(str(skill / ".env"), result.stderr)
+        self.assertIn("next to SKILL.md", result.stderr)
+        self.assertFalse(self.log.exists())
+
+        (skill / ".env").write_text("BUILDBELL_BUNDLE_ID=dev.example.bell\n")
+        result = subprocess.run([*cli, "deploy", *self.build_args, "--device", "device-id"],
+                                cwd=self.source, env=environment, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        notify = json.loads(self.log.read_text().splitlines()[-1])
+        self.assertEqual(notify[-4:], ["dev.example.bell", "installed", "dev.example.test", "dev.example.test"])
 
     def test_failed_build_cleans_up_without_deploying(self):
         result = self.cli("run", *self.build_args, "--device", "device-id", FAIL_BUILD="1")

@@ -10,6 +10,8 @@ license: MIT
 
 Use the [CLI](scripts/remote-ios) bundled with this skill. Run `python3 <skill-directory>/scripts/remote-ios` with the actual path to this skill, regardless of the current working directory.
 
+When installing this skill outside the BuildBell repository, create `.env` next to `SKILL.md`. Set `BUILDBELL_BUNDLE_ID` to the bundle ID of the BuildBell app installed on the iPhone, for example `BUILDBELL_BUNDLE_ID=com.yourname.BuildBell`. The copied CLI reports the expected path if this file is missing. Keep it out of version control.
+
 The CLI needs Python 3.8 or later and `tar`. When using another Mac, configure OpenSSH and verify that you can connect without interactive prompts. The build Mac needs Xcode and a signing setup. The Mac paired with the iPhone needs `xcrun devicectl`.
 
 Run `remote-ios devices` to find the device ID. If the iPhone is paired with a different Mac from the one running the CLI, pass that Mac’s SSH alias using `--device-host` for device operations. If several devices are listed and the request does not identify one, ask the user to choose.
@@ -20,23 +22,43 @@ Pass the absolute path of the smallest directory containing the project and its 
 
 Run `remote-ios deploy` to build, sign, and install the app, verify its bundle ID and build version on the iPhone, and request a notification. BuildBell must already be installed on the iPhone receiving the notification.
 
-The CLI reads `BUILDBELL_BUNDLE_ID` from the environment or the BuildBell checkout’s `.env` and defaults to `org.buildbell.BuildBell`. Pass `--bell-bundle-id` to override it. To override the URL scheme used to open the target app from a notification, pass a scheme the app has registered with `--open-scheme`.
+The CLI uses `--bell-bundle-id` first, then the exported `BUILDBELL_BUNDLE_ID`, then `.env`. The CLI bundled in the BuildBell repository can also read the repository root’s `.env`. The default is `org.buildbell.BuildBell`.
+
+To open the target app from the success notification, pass its registered custom scheme with `--open-scheme`. The CLI uses a registered bundle-ID scheme by default. An undeclared or unsupported override emits a warning and leaves the notification opening BuildBell to show the result.
 
 ## Build an artifact
 
-Run `remote-ios build` and report the artifact directory it prints.
+Run `remote-ios build` and report the artifact directory it prints. For automatic signing, add `--allow-provisioning-updates` if signed-in Xcode on the build Mac needs to create or fetch a profile for the selected team. The profile must cover the destination iPhone.
 
 ## Install a signed artifact
 
 Pass the existing artifact directory to `remote-ios install`. After installation, run `xcrun devicectl device info apps` on the Mac connected to the iPhone and compare the installed bundle ID and build version with those of the artifact.
 
-If the user also requested a notification, verify the installation first, then launch BuildBell with the arguments `installed <target-app-bundle-id>`.
+If the user also requested a notification, verify the installation first, then run the following command. Add `--device-host <host>` if the device is connected to a different Mac.
+
+```sh
+python3 '<skill-directory>/scripts/remote-ios' launch \
+  --device '<device-id>' --no-console --no-activate \
+  '<buildbell-bundle-id>' installed '<target-app-bundle-id>'
+```
 
 ## Diagnose a failure
 
 - For a build failure, read the CLI’s standard error and check the project, scheme, signing team, and connection to the build Mac.
-- For an installation or verification failure, use `remote-ios devices` to check device connectivity and compare the output of `xcrun devicectl device info apps` with the artifact’s `build.json`.
-- If the app is installed and the notification is missing, check the CLI output for launch-request errors, the BuildBell bundle ID on the target iPhone, and the iPhone’s notification settings.
+- For an installation or verification failure, read the CLI’s standard error. Use `remote-ios devices` to check device connectivity and compare the output of `xcrun devicectl device info apps` with the artifact’s `build.json`. Tapping a verification failure notification shows **Error details** in BuildBell when available.
+- After CoreDevice accepts the request, check the iPhone’s notification settings if the notification is missing.
+
+### CLI exit codes
+
+| Code | Meaning | What to report or check |
+| --- | --- | --- |
+| `0` | The command succeeded. For `deploy`, the app was installed and verified, and CoreDevice accepted the notification request. | Report acceptance and whether the notification was seen on the iPhone. |
+| `1` | An operation failed, such as reading configuration, building, installing, or verifying. | Read standard error and report the failed step and its cause. |
+| `2` | The CLI rejected the command-line arguments. | Check the usage message or run the subcommand with `--help`. |
+| `3` | For `deploy`, installation and verification succeeded, but the notification request failed. | Report the successful installation and the notification failure. Check the launch error and the installed BuildBell bundle ID. |
+| `130` | The CLI caught a keyboard interrupt. | Report that the operation was interrupted. |
+
+`launch` and the launch stage of `run` hand off to `devicectl` or SSH. Once the handoff succeeds, that program supplies the exit code.
 
 ## Report results
 

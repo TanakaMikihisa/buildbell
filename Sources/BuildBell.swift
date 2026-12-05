@@ -19,6 +19,18 @@ struct BuildBellView: View {
                     .multilineTextAlignment(.center)
                     .textSelection(.enabled)
             }
+            if let diagnostic = delegate.diagnostic {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Error details").font(.headline)
+                    ScrollView {
+                        Text(diagnostic)
+                            .font(.system(.footnote, design: .monospaced))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: 240)
+                }
+            }
         }
         .padding(24)
     }
@@ -46,6 +58,7 @@ final class BellScene: UIResponder, UIWindowSceneDelegate {
 final class BuildBell: UIResponder, UIApplicationDelegate, UNUserNotificationCenterDelegate, ObservableObject {
     @Published private(set) var message = "Build and install notifications"
     @Published private(set) var detail: String?
+    @Published private(set) var diagnostic: String?
     @Published private(set) var symbol = "bell.badge"
     @Published private(set) var tint: Color = .accentColor
 
@@ -71,7 +84,11 @@ final class BuildBell: UIResponder, UIApplicationDelegate, UNUserNotificationCen
             info["scheme"] = scheme
             schedule(title: "Installation complete", detail: args[2], info: info)
         } else if args.count == 4, args[1] == "failed", let stage = FailureStage(rawValue: args[2]) {
-            schedule(title: stage.title, detail: String(args[3].prefix(120)), info: ["failure": stage.rawValue])
+            var info = ["failure": stage.rawValue]
+            if stage == .verify, let diagnostic = ProcessInfo.processInfo.environment["BUILDBELL_DIAGNOSTIC"] {
+                info["diagnostic"] = String(diagnostic.prefix(1200))
+            }
+            schedule(title: stage.title, detail: String(args[3].prefix(120)), info: info)
         } else {
             center.requestAuthorization(options: [.alert, .sound]) { allowed, _ in
                 DispatchQueue.main.async {
@@ -143,9 +160,11 @@ final class BuildBell: UIResponder, UIApplicationDelegate, UNUserNotificationCen
         pendingURL = nil
         let content = notification.request.content
         detail = content.body
+        diagnostic = nil
 
         if let rawStage = content.userInfo["failure"] as? String,
            let stage = FailureStage(rawValue: rawStage) {
+            diagnostic = content.userInfo["diagnostic"] as? String
             message = stage.title
             symbol = "exclamationmark.triangle.fill"
             tint = .orange

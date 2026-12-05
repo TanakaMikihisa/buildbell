@@ -8,11 +8,11 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills" / "buildbell" / "scripts"))
-from buildbell_config import installed_bundle_id
+from buildbell_config import installed_bundle_id, skill_settings
 
 
 def notification_bundle_id(override):
-    return override or installed_bundle_id()
+    return override or installed_bundle_id(skill_settings())
 
 
 def command_on_mac(host, arguments):
