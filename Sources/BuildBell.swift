@@ -5,7 +5,34 @@ struct BuildBellView: View {
     @Environment(\.openURL) private var openURL
     @ObservedObject var delegate: BuildBell
 
+    private static let repositoryURL = URL(string: "https://github.com/TanakaMikihisa/buildbell")!
+
     var body: some View {
+        ViewThatFits(in: .vertical) {
+            statusContent
+            ScrollView {
+                statusContent
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .safeAreaInset(edge: .bottom) {
+            VStack(spacing: 0) {
+                Text("Made by TanakaMikihisa")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Link(destination: Self.repositoryURL) {
+                    Label("Star BuildBell on GitHub", systemImage: "heart")
+                        .font(.footnote.weight(.medium))
+                        .multilineTextAlignment(.center)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+            }
+            .padding(.horizontal, 24)
+        }
+    }
+
+    private var statusContent: some View {
         VStack(spacing: 16) {
             if let installedApp = delegate.installedApp {
                 ZStack {
