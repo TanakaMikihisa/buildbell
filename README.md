@@ -2,7 +2,7 @@
 
 ![BuildBell icon, a white bell on a black background](docs/images/buildbell-icon-rounded.png)
 
-BuildBell lets AI agents build and install iOS apps on physical devices from the command line. It uses Xcode’s command-line tools and sends a notification to the iPhone with the result, including when an installation fails. You can also [use SSH](#use-ssh) to build remotely.
+BuildBell lets AI agents build and install iOS apps on physical devices from the command line. It uses Xcode’s command-line tools and asks the BuildBell app on the iPhone to notify you of the result, including failures. You can also [use SSH](#use-ssh) to build remotely.
 
 ## Set up BuildBell
 
@@ -18,7 +18,7 @@ On your iPhone, open **Settings → Privacy & Security**, scroll down to **Secur
 
 ![Developer Mode highlighted in the Security section of the iPhone’s Privacy & Security settings](docs/images/ios-privacy-and-security.png)
 
-If signing requires an Apple Account, sign in to Xcode on the Mac that will build the app.
+Sign in under **Xcode → Settings → Apple Accounts** on the Mac that will build the app. Xcode uses this account to manage development signing. [Apple’s guide to running apps on physical devices](https://developer.apple.com/documentation/xcode/running-your-app-on-simulated-or-physical-devices)
 
 #### For your agent
 
@@ -32,27 +32,37 @@ Check that the Mac running the CLI has Python 3.8 or later and `tar`. Verify tha
 
 #### On your Mac
 
-If your agent asks which development team to use for signing, tell it which team to select.
+Copy [`.env.sample`](.env.sample) to `.env` at the repository root to share signing settings between Xcode and the CLI. Use plain, unquoted `KEY=value` entries.
 
-To configure signing once for Xcode and the CLI, copy [`.env.sample`](.env.sample) to `.env` at the repository root. Set `BUILDBELL_BUNDLE_ID` to a unique bundle ID and `BUILDBELL_DEVELOPMENT_TEAM` to your 10-character Apple Developer team ID. Use plain, unquoted `KEY=value` entries. The public bundle ID is `org.buildbell.BuildBell`.
+- **Bundle ID (`BUILDBELL_BUNDLE_ID`)**. Choose a unique ID for your copy, such as `com.yourname.BuildBell`, replacing `yourname` with a name you choose. Keep this ID for the launch command and skill setup. The project’s default is `org.buildbell.BuildBell`.
+- **Signing team (`BUILDBELL_DEVELOPMENT_TEAM`)**. Pick an existing team available to your Apple Account in Xcode. For personal testing, choose your **Personal Team** if Xcode offers it. In `.env` or with `--team`, use that team’s Apple-assigned 10-character ID. Xcode’s **Team** menu shows the team by name.
 
-For manual setup, open `BuildBell.xcodeproj` in Xcode and select **BuildBell** under **TARGETS**. Open **Signing & Capabilities** and choose your development team from the **Team** menu.
+To set up signing in Xcode, open `BuildBell.xcodeproj` and select **BuildBell** under **TARGETS**. Under **Signing & Capabilities**, enable **Automatically manage signing** and select your team. If prompted to register the iPhone, select it as the run destination and click **Register Device**.
 
 ![The Team menu highlighted in Xcode’s Signing & Capabilities tab](docs/images/xcode-signing-team.png)
 
-Set a unique bundle ID if signing requires one. Select your iPhone as the run destination, click **Run**, and continue to step 3.
+After selecting a team in Xcode, run this command from the repository root to display the resolved team ID.
+
+```sh
+xcodebuild -project BuildBell.xcodeproj -scheme BuildBell -showBuildSettings \
+  | awk '$1 == "DEVELOPMENT_TEAM" && $2 == "=" { print $3; exit }'
+```
+
+If you prefer to enter the bundle ID in Xcode, set it in **Signing & Capabilities** and use the same ID in the CLI setup below. To install from Xcode, select your iPhone as the run destination, click **Run**, and continue to step 3.
 
 #### For your agent
 
-Build and sign the `BuildBell` scheme with the configured team, then install it on the selected iPhone. Pass the artifact directory printed by `build` to `install`. After installation, run `xcrun devicectl device info apps` on the Mac connected to the iPhone and verify that BuildBell’s bundle ID appears in the list.
+Build and sign the `BuildBell` scheme with the configured team, then install it on the selected iPhone. If the build Mac still needs a signing certificate or development provisioning profile, add `--allow-provisioning-updates` to let signed-in Xcode create or fetch them. The profile must cover the iPhone. If the device is missing from the profile, register it in Xcode as described above, then rerun the build.
+
+Pass the artifact directory printed by `build` to `install`. After installation, run `xcrun devicectl device info apps --device '<device-id>'` on the Mac connected to the iPhone and verify that BuildBell’s bundle ID appears.
 
 ```sh
 ./scripts/remote-ios build --source . --project BuildBell.xcodeproj \
-  --scheme BuildBell --team '<team-id>'
+  --scheme BuildBell --allow-provisioning-updates
 ./scripts/remote-ios install '<artifact-directory>' --device '<device-id>'
 ```
 
-Use the device ID from step 1. `--team` overrides the team in `.env`; omit it to use the local setting. For SSH builds of BuildBell, the CLI passes only the bundle ID and team ID to Xcode and leaves `.env` and `private/` on the local machine.
+Use the device ID from step 1. To override the configured signing team, pass `--team '<team-id>'` with the Apple-assigned ID. You can omit `--allow-provisioning-updates` when the build Mac already has a suitable certificate and profile. For SSH builds of BuildBell, the CLI passes the configured bundle ID and team ID to Xcode and keeps the local `.env` files and root `private/` on the CLI machine.
 
 ### 3. Allow notifications and verify the test notification
 
@@ -89,6 +99,14 @@ Exit status `0` means CoreDevice accepted the request. Setup is complete when **
 
 To let an AI agent handle deployments, copy the entire [BuildBell skill directory](skills/buildbell/). For Codex, place it in `.agents/skills/buildbell/` under the project root or in `~/.agents/skills/buildbell/` to use it across projects.
 
+In the copied skill directory, create a local `.env` beside `SKILL.md`. Set `BUILDBELL_BUNDLE_ID` to the ID of BuildBell installed on your iPhone. For example, if you chose `com.yourname.BuildBell` during setup, use the following entry.
+
+```dotenv
+BUILDBELL_BUNDLE_ID=com.yourname.BuildBell
+```
+
+The copied CLI requires this file. Keep it out of version control. The repository’s `./scripts/remote-ios` also supports the `.env` at the BuildBell repository root.
+
 ### Use the CLI
 
 Find your iPhone’s device ID with `./scripts/remote-ios devices`, then run:
@@ -99,13 +117,24 @@ Find your iPhone’s device ID with `./scripts/remote-ios devices`, then run:
   --device '<device-id>'
 ```
 
-The CLI builds and signs the app, installs it on the iPhone, and checks its bundle ID and build version before asking BuildBell to send a notification. The terminal shows the artifact directory and any build or installation diagnostics.
+The CLI builds and signs the app, installs it on the iPhone, and checks its bundle ID and build version before asking BuildBell to send a notification. The terminal shows the artifact directory and any build, installation, or verification diagnostics.
 
-Tap the notification to see the result in BuildBell. If the target app registers its bundle ID as a URL scheme, tapping a successful installation notification opens the app. If it uses a different registered scheme, pass `--open-scheme <scheme>`.
+`deploy` exits with status `0` when CoreDevice accepts the notification request after verifying the installation. Status `3` means the app was installed and verified but the notification request failed. If verification fails and a notification arrives, tap it to see **Error details** in BuildBell.
+
+Tap the notification to see the result in BuildBell. For a successful installation, BuildBell uses the bundle ID as a URL scheme if the target app registers it. To use a different scheme, pass `--open-scheme <scheme>` with a custom scheme registered by the app. If that override is undeclared or unsupported, the CLI warns and the notification opens BuildBell to show the result. Choose a scheme unique to the target app so iOS can route the link to it. [Apple’s guide to custom URL schemes](https://developer.apple.com/documentation/xcode/defining-a-custom-url-scheme-for-your-app)
+
+To request a success notification after using `install` on its own, first verify the target app’s bundle ID and build version with `xcrun devicectl device info apps --device '<device-id>'` on the device Mac. Then pass the `installed` event and target bundle ID to `launch`.
+
+```sh
+./scripts/remote-ios launch --device '<device-id>' --no-console --no-activate \
+  '<buildbell-bundle-id>' installed '<target-app-bundle-id>'
+```
 
 ## Use SSH
 
 Enable **Remote Login** on the remote Mac and configure access from the machine running the CLI, for example with an SSH key. Verify that the connection works without prompts by running a command such as `ssh -o BatchMode=yes builder-mac true`.
+
+Use your own SSH aliases in place of the example names `builder-mac` and `desk-mac`.
 
 - To build on another Mac, add `--build-host builder-mac` to `build`, `run`, `deploy`, or the setup test.
 - If the iPhone is connected to another Mac, add `--device-host desk-mac` to `devices`, `install`, `launch`, `run`, `deploy`, or the setup test.
