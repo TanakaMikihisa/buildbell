@@ -2,6 +2,12 @@
 
 ![BuildBell icon, a white bell on a black background](docs/images/buildbell-icon-rounded.png)
 
+[![Build requires macOS and Xcode](https://img.shields.io/badge/build-macOS%20%2B%20Xcode-147EFB)](#1-prepare-your-mac-and-iphone)
+[![BuildBell app supports iOS 16 and later](https://img.shields.io/badge/BuildBell%20app-iOS%2016%2B-147EFB)](#2-build-and-install-buildbell)
+[![MIT license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![Latest release](https://img.shields.io/github/v/release/TanakaMikihisa/buildbell)](https://github.com/TanakaMikihisa/buildbell/releases/latest)
+[![CLI tests](https://github.com/TanakaMikihisa/buildbell/actions/workflows/cli-tests.yml/badge.svg?branch=main)](https://github.com/TanakaMikihisa/buildbell/actions/workflows/cli-tests.yml)
+
 BuildBell lets AI agents build and install iOS apps on physical devices from the command line. It uses Xcode’s command-line tools and asks the BuildBell app on the iPhone to notify you of the result, including failures. You can also [use SSH](#use-ssh) to build remotely.
 
 ## Set up BuildBell
