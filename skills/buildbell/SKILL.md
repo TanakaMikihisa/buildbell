@@ -20,7 +20,7 @@ Pass the absolute path of the smallest directory containing the project and its 
 
 Run `remote-ios deploy` to build, sign, and install the app, verify its bundle ID and build version on the iPhone, and request a notification. BuildBell must already be installed on the iPhone receiving the notification.
 
-If BuildBell uses a bundle ID other than `org.buildbell.BuildBell`, pass it with `--bell-bundle-id`. To override the URL scheme used to open the target app from a notification, pass a scheme the app has registered with `--open-scheme`.
+The CLI reads `BUILDBELL_BUNDLE_ID` from the environment or the BuildBell checkout’s `.env` and defaults to `org.buildbell.BuildBell`. Pass `--bell-bundle-id` to override it. To override the URL scheme used to open the target app from a notification, pass a scheme the app has registered with `--open-scheme`.
 
 ## Build an artifact
 

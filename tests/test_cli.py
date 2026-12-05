@@ -28,9 +28,12 @@ if tool == "ssh":
 elif tool == "xcodebuild":
     if os.getenv("FAIL_BUILD"):
         sys.exit(65)
-    assert Path("App Project.xcodeproj").is_dir()
+    assert Path(args[1]).is_dir()
     assert Path("Unsaved.swift").is_file()
     assert not Path(".git").exists()
+    if Path(args[1]).name == "BuildBell.xcodeproj":
+        assert not Path(".env").exists()
+        assert not Path("private").exists()
     product_dir = Path(args[args.index("-derivedDataPath") + 1]) / "Build/Products/Debug-iphoneos"
     app = product_dir / "Example.app"
     app.mkdir(parents=True)
@@ -92,7 +95,8 @@ class RemoteIOS(unittest.TestCase):
         for name in ("ssh", "xcodebuild", "codesign", "ditto", "xcrun"):
             (bin_path / name).symlink_to(fake)
         self.env = dict(os.environ, PATH=f"{bin_path}:{os.environ['PATH']}",
-                        TMPDIR=str(self.host_tmp), TOOL_LOG=str(self.log))
+                        TMPDIR=str(self.host_tmp), TOOL_LOG=str(self.log),
+                        BUILDBELL_BUNDLE_ID="org.buildbell.BuildBell")
         self.build_args = [
             "--source", str(self.source), "--scheme", "Example's iPhone Scheme",
             "--build-host", "build-mac", "--output", str(self.output),
@@ -134,6 +138,22 @@ class RemoteIOS(unittest.TestCase):
         self.assertEqual(notify[-4:], [
             "org.buildbell.BuildBell", "installed", "dev.example.test", "dev.example.test"
         ])
+
+    def test_buildbell_passes_signing_over_ssh_without_uploading_local_config(self):
+        (self.source / "App Project.xcodeproj").rename(self.source / "BuildBell.xcodeproj")
+        config = self.source / "Config"
+        config.mkdir()
+        (config / "BuildBell.xcconfig").touch()
+        (self.source / ".env").write_text(
+            "BUILDBELL_BUNDLE_ID=dev.example.bell\nBUILDBELL_DEVELOPMENT_TEAM=EXAMPLETEA\n"
+        )
+        (self.source / "private").mkdir()
+        result = self.cli("build", *self.build_args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = [json.loads(entry) for entry in self.log.read_text().splitlines()]
+        build = next(call for call in calls if call[0] == "xcodebuild")
+        self.assertIn("PRODUCT_BUNDLE_IDENTIFIER=dev.example.bell", build)
+        self.assertIn("DEVELOPMENT_TEAM=EXAMPLETEA", build)
 
     def test_deploy_reports_build_failure(self):
         result = self.cli("deploy", *self.build_args, "--device", "device-id", FAIL_BUILD="1")

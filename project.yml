@@ -7,9 +7,11 @@ targets:
     type: application
     platform: iOS
     sources: [Sources]
+    configFiles:
+      Debug: Config/BuildBell.xcconfig
+      Release: Config/BuildBell.xcconfig
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: org.buildbell.BuildBell
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
