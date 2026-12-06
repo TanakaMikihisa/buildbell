@@ -119,11 +119,11 @@ The copied CLI requires this file. Keep it out of version control. The repositor
 
 ### Open the target app from a notification (optional)
 
-To make **Open App** available on the installation result screen, register a custom URL scheme **in each target app**. The setup belongs to the app you deploy.
+To open the installed app by tapping its success notification, register a custom URL scheme **in each target app**. The setup belongs to the app you deploy.
 
 1. In Xcode, select the target app under **Targets**, then open **Info → URL Types**.
 2. Add a URL type. Enter the target app’s bundle ID, such as `com.example.MyApp`, in both **Identifier** and **URL Schemes**. Enter the scheme without `://`.
-3. Rebuild and deploy the app. Tap the new notification to see **Installation complete** in BuildBell, then tap **Open App**. `deploy` uses a registered scheme that matches the target app’s bundle ID automatically. To use another registered scheme, pass `--open-scheme <scheme>`.
+3. Rebuild and deploy the app. Tap the new **Installation complete** notification to open the app. If iOS cannot open it, use **Open App** in BuildBell to retry. `deploy` uses a registered scheme that matches the target app’s bundle ID automatically. To use another registered scheme, pass `--open-scheme <scheme>`.
 
 Without a registered scheme, BuildBell displays the installation result. Choose a scheme unique to your app so iOS can route the link to it. [Apple’s guide to custom URL schemes](https://developer.apple.com/documentation/xcode/defining-a-custom-url-scheme-for-your-app)
 
@@ -152,7 +152,7 @@ To request a success notification after using `install` on its own, first verify
   '<buildbell-bundle-id>' installed '<target-app-bundle-id>'
 ```
 
-To show **Open App** on the result screen for this notification, append the target app’s registered URL scheme as the final argument.
+To open the target app when this notification is tapped, append the target app’s registered URL scheme as the final argument.
 
 ## Use SSH
 
