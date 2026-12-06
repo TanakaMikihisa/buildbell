@@ -125,6 +125,7 @@ final class BellScene: UIResponder, UIWindowSceneDelegate {
 
     func sceneDidBecomeActive(_ scene: UIScene) {
         guard let app = UIApplication.shared.delegate as? BuildBell else { return }
+        app.openPendingApp()
         app.refreshNotificationPermission()
     }
 }
@@ -215,6 +216,17 @@ final class BuildBell: UIResponder, UIApplicationDelegate, UNUserNotificationCen
     }
 
     private var lastTap: UNNotification?
+    private var pendingAppURL: URL?
+
+    func openPendingApp() {
+        guard let url = pendingAppURL else { return }
+        pendingAppURL = nil
+        let tap = lastTap
+        UIApplication.shared.open(url) { accepted in
+            guard self.lastTap === tap else { return }
+            self.appOpenFailed = !accepted
+        }
+    }
 
     func refreshNotificationPermission() {
         center.getNotificationSettings { settings in
@@ -308,6 +320,7 @@ final class BuildBell: UIResponder, UIApplicationDelegate, UNUserNotificationCen
         guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
         if let lastTap, lastTap.request.identifier == notification.request.identifier { return }
         lastTap = notification
+        pendingAppURL = nil
         installedApp = nil
         appOpenFailed = false
         let content = notification.request.content
@@ -336,5 +349,9 @@ final class BuildBell: UIResponder, UIApplicationDelegate, UNUserNotificationCen
         let icon = Self.appIcon(content.userInfo["icon"] as? String)
         let name = content.userInfo["appName"] as? String ?? Self.fallbackAppName(for: bundle)
         installedApp = InstalledApp(name: name, icon: icon, url: url)
+        pendingAppURL = url
+        if UIApplication.shared.connectedScenes.contains(where: { $0.activationState == .foregroundActive }) {
+            openPendingApp()
+        }
     }
 }
