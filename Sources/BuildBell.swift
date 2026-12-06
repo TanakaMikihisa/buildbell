@@ -272,6 +272,7 @@ final class BuildBell: UIResponder, UIApplicationDelegate, UNUserNotificationCen
         content.body = state
         content.sound = .default
         content.userInfo = info
+        showResult(content)
         let identifier = UUID().uuidString
         var attachmentFile: URL?
         if let png = Self.appIcon(info["icon"])?.pngData() {
@@ -320,10 +321,16 @@ final class BuildBell: UIResponder, UIApplicationDelegate, UNUserNotificationCen
         guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
         if let lastTap, lastTap.request.identifier == notification.request.identifier { return }
         lastTap = notification
-        pendingAppURL = nil
+        showResult(notification.request.content)
+        pendingAppURL = installedApp?.url
+        if UIApplication.shared.connectedScenes.contains(where: { $0.activationState == .foregroundActive }) {
+            openPendingApp()
+        }
+    }
+
+    private func showResult(_ content: UNNotificationContent) {
         installedApp = nil
         appOpenFailed = false
-        let content = notification.request.content
         detail = nil
         diagnostic = nil
 
@@ -349,9 +356,5 @@ final class BuildBell: UIResponder, UIApplicationDelegate, UNUserNotificationCen
         let icon = Self.appIcon(content.userInfo["icon"] as? String)
         let name = content.userInfo["appName"] as? String ?? Self.fallbackAppName(for: bundle)
         installedApp = InstalledApp(name: name, icon: icon, url: url)
-        pendingAppURL = url
-        if UIApplication.shared.connectedScenes.contains(where: { $0.activationState == .foregroundActive }) {
-            openPendingApp()
-        }
     }
 }
