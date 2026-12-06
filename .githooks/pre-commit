@@ -3,19 +3,12 @@
 import re
 import subprocess
 import sys
-from pathlib import Path, PurePosixPath
-
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "skills" / "buildbell" / "scripts"))
-from buildbell_config import DEFAULT_BELL_BUNDLE_ID, read_local_settings
+from pathlib import PurePosixPath
 
 SIGNING_SETTING = rb'(?:DevelopmentTeam|DEVELOPMENT_TEAM|PROVISIONING_PROFILE(?:_SPECIFIER)?)'
 PBX_SIGNING = re.compile(
     rb'^[ \t]*"?' + SIGNING_SETTING + rb'(?:\[[^\r\n"\]]+\])*"?[ \t]*=[^\r\n]+;[ \t]*\r?\n',
     re.MULTILINE,
-)
-PUBLIC_TEAM_REFERENCE = re.compile(
-    rb'\s*DevelopmentTeam\s*=\s*"\$\(BUILDBELL_DEVELOPMENT_TEAM\)";\s*'
 )
 YAML_SIGNING = re.compile(
     rb'^[ \t]*["\']?' + SIGNING_SETTING + rb'["\']?[ \t]*:[^\r\n]*\r?\n',
@@ -55,13 +48,6 @@ def private_path(path):
 
 
 def main():
-    try:
-        settings = read_local_settings(ROOT)
-    except (OSError, ValueError) as error:
-        print(f"pre-commit: {error}", file=sys.stderr)
-        return 1
-    local_bundle_id = settings.get("BUILDBELL_BUNDLE_ID", "").encode()
-    local_team = settings.get("BUILDBELL_DEVELOPMENT_TEAM", "").encode()
     paths = git("diff", "--cached", "--name-only", "--diff-filter=ACMRT", "-z").split(b"\0")
     updates = []
     blocked = []
@@ -82,19 +68,11 @@ def main():
             continue
         public_content = content
         if path.endswith(".pbxproj"):
-            public_content = PBX_SIGNING.sub(
-                lambda match: match[0] if PUBLIC_TEAM_REFERENCE.fullmatch(match[0]) else b"",
-                public_content,
-            )
+            public_content = PBX_SIGNING.sub(b"", public_content)
             public_content = PERSONAL_SIGNING_IDENTITY.sub(b"", public_content)
         elif PurePosixPath(path).name in {"project.yml", "project.yaml"}:
             public_content = YAML_SIGNING.sub(b"", public_content)
             public_content = PERSONAL_SIGNING_IDENTITY.sub(b"", public_content)
-        if local_bundle_id:
-            public_content = public_content.replace(local_bundle_id, DEFAULT_BELL_BUNDLE_ID.encode())
-        if local_team and local_team in public_content:
-            blocked.append((path, "local development team ID"))
-            continue
         if public_content != content:
             public_blob = git("hash-object", "-w", "--stdin", input_data=public_content).strip()
             updates.append(mode + b" " + public_blob + b"\t" + raw_path + b"\0")

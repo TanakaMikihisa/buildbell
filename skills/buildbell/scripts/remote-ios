@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""Build a signed iOS app locally or over SSH and install it using Xcode CoreDevice."""
+"""Build, install, and launch an iOS app locally or over SSH using Xcode."""
 
 import argparse
-import base64
 import json
 import os
 import plistlib
@@ -15,15 +14,8 @@ import tempfile
 import uuid
 import zipfile
 
-from buildbell_config import installed_bundle_id, is_buildbell_checkout, read_local_settings, skill_settings
-
-
 WORKFLOW_ERRORS = (OSError, ValueError, KeyError, zipfile.BadZipFile, subprocess.CalledProcessError)
-NOTIFICATION_FAILED = 3
-# Keep the encoded icon small enough for the CoreDevice launch arguments.
-APP_ICON_LIMIT = 32 * 1024
-# Match BuildBell.validScheme in Sources/BuildBell.swift.
-RESERVED_SCHEMES = {"http", "https", "file", "tel", "sms", "mailto", "shortcuts", "data", "javascript"}
+TARGET_LAUNCH_FAILED = 4
 
 BUILD = r'''
 set -eu
@@ -35,15 +27,19 @@ configuration=$5
 team=$6
 provision=$7
 app_name=$8
-bundle_id=$9
+destination=$9
 
 cd "$job/source"
 pwd -P > "$job/source-root"
 set -- "$container_type" "$container" -scheme "$scheme" -configuration "$configuration" \
-  -destination 'generic/platform=iOS' -derivedDataPath "$job/DerivedData"
+  -destination "$destination" -derivedDataPath "$job/DerivedData"
 if [ -n "$team" ]; then set -- "$@" "DEVELOPMENT_TEAM=$team"; fi
-if [ -n "$bundle_id" ]; then set -- "$@" "PRODUCT_BUNDLE_IDENTIFIER=$bundle_id"; fi
-if [ "$provision" = yes ]; then set -- "$@" -allowProvisioningUpdates; fi
+if [ "$provision" = yes ]; then
+  set -- "$@" -allowProvisioningUpdates
+  case "$destination" in
+    id=*) set -- "$@" -allowProvisioningDeviceRegistration ;;
+  esac
+fi
 xcodebuild "$@" DEBUG_INFORMATION_FORMAT=dwarf-with-dsym build
 
 products="$job/DerivedData/Build/Products/$configuration-iphoneos"
@@ -131,12 +127,10 @@ def component(value, suffix=None):
     return value
 
 
-def upload(root, host, job, buildbell_checkout):
+def upload(root, host, job):
     env = dict(os.environ, COPYFILE_DISABLE="1")
     tar = ["tar", "--exclude", ".git", "--exclude", "DerivedData",
            "--exclude", ".remote-ios", "--exclude", ".DS_Store"]
-    if buildbell_checkout:
-        tar += ["--exclude", "./.env", "--exclude", "./skills/buildbell/.env", "--exclude", "./private"]
     tar += ["-cf", "-", "-C", str(root), "."]
     with subprocess.Popen(tar, stdout=subprocess.PIPE, env=env) as archive:
         try:
@@ -162,28 +156,40 @@ def app_display_name(info, product):
     return Path(product).stem
 
 
+def build_destination(args):
+    device = getattr(args, "device", None)
+    if not (args.allow_provisioning_updates and device and args.build_host == args.device_host):
+        return "generic/platform=iOS"
+    argv = ["xcrun", "devicectl", "device", "info", "details", "--device", device, "--json-output", "-"]
+    result = run(command(args.device_host, argv), capture_output=True, text=True)
+    hardware = json.loads(result.stdout)["result"]["hardwareProperties"]
+    if not isinstance(hardware, dict) or hardware.get("reality") != "physical":
+        raise ValueError("Choose a physical iPhone shown by devices for signing setup.")
+    udid = hardware.get("udid")
+    if not isinstance(udid, str) or not re.fullmatch(r"[0-9a-fA-F]+(?:-[0-9a-fA-F]+)*", udid):
+        raise ValueError("CoreDevice did not return an iPhone UDID for signing setup.")
+    return f"id={udid}"
+
+
 def build(args):
     root = Path(args.source).resolve()
     kind, container = source_container(root, args)
-    buildbell_checkout = is_buildbell_checkout(root)
-    settings = read_local_settings(root) if container == "./BuildBell.xcodeproj" and buildbell_checkout else {}
-    team = args.team or settings.get("BUILDBELL_DEVELOPMENT_TEAM", "")
-    bundle_id = settings.get("BUILDBELL_BUNDLE_ID", "")
     configuration = component(args.configuration)
     app = component(args.app, ".app") if args.app else ""
     output = (Path(args.output) if args.output else
               Path(tempfile.gettempdir()) / f"remote-ios-build-{uuid.uuid4().hex[:12]}").resolve()
     if output.exists() or output.is_symlink():
         raise ValueError(f"Output already exists: {output}")
+    destination = build_destination(args)
     host = args.build_host
     job = run(shell(host, 'mktemp -d "${TMPDIR:-/tmp}/remote-ios.XXXXXXXX"'),
               capture_output=True, text=True).stdout.strip()
     if not job.startswith("/") or "\n" in job or not Path(job).name.startswith("remote-ios."):
         raise ValueError("Unexpected temporary directory on the build machine.")
     try:
-        upload(root, host, job, buildbell_checkout)
+        upload(root, host, job)
         run(shell(host, BUILD, job, kind, container, args.scheme, configuration,
-                  team, "yes" if args.allow_provisioning_updates else "no", app, bundle_id),
+                  args.team or "", "yes" if args.allow_provisioning_updates else "no", app, destination),
             stdout=sys.stderr)
         source = fetch(host, f"{job}/source-root", capture_output=True,
                        text=True).stdout.rstrip("\n")
@@ -233,41 +239,12 @@ def artifact(path):
     return json.loads((path / "build.json").read_text(encoding="utf-8"))
 
 
-def read_app_icon(path, product):
-    prefix = f"payload/{product}/"
-    try:
-        with zipfile.ZipFile(path / "build.zip") as bundle:
-            info = plistlib.loads(bundle.read(prefix + "Info.plist"))
-            icons = info.get("CFBundleIcons")
-            primary = icons.get("CFBundlePrimaryIcon") if isinstance(icons, dict) else None
-            names = primary.get("CFBundleIconFiles") if isinstance(primary, dict) else None
-            if not names:
-                names = info.get("CFBundleIconFiles") or [info.get("CFBundleIconFile")]
-            if not isinstance(names, list):
-                return None
-            stems = [name[:-4] if name.endswith(".png") else name
-                     for name in names if isinstance(name, str) and name]
-            if not stems:
-                return None
-            filename = re.compile(
-                re.escape(prefix) + "(?:" + "|".join(map(re.escape, stems)) + r")(?:@[123]x)?(?:~iphone)?\.png"
-            )
-            candidates = [entry for entry in bundle.infolist()
-                          if entry.file_size <= APP_ICON_LIMIT and filename.fullmatch(entry.filename)]
-            for entry in sorted(candidates, key=lambda entry: entry.file_size, reverse=True):
-                data = bundle.read(entry)
-                if data.startswith(b"\x89PNG\r\n\x1a\n"):
-                    return data
-    except (OSError, ValueError, KeyError, RuntimeError, zipfile.BadZipFile):
-        # An unavailable preview must not prevent the success notification.
-        return None
-    return None
-
-
 def install(args, path):
-    product = component(artifact(path)["app"], ".app")
+    metadata = artifact(path)
+    product = component(metadata["app"], ".app")
     with (path / "build.zip").open("rb") as stream:
         run(shell(args.device_host, INSTALL, args.device, product), stdin=stream)
+    return metadata
 
 
 def verify_installation(args, metadata):
@@ -289,79 +266,38 @@ def verify_installation(args, metadata):
     print(f"Verified installation of {bundle_id}.", file=sys.stderr)
 
 
-def notify(args, *event, diagnostic=None, app_name=None, icon=None):
-    argv = ["xcrun", "devicectl", "device", "process", "launch", "--device", args.device,
-            "--no-activate", "--terminate-existing"]
-    environment = {}
-    if diagnostic:
-        environment["BUILDBELL_DIAGNOSTIC"] = diagnostic.replace("\0", "")[:1200]
-    if app_name:
-        environment["BUILDBELL_APP_NAME"] = app_name[:120]
-    if icon:
-        environment["BUILDBELL_APP_ICON"] = base64.b64encode(icon).decode("ascii")
-    if environment:
-        argv += ["--environment-variables", json.dumps(environment)]
-    argv += ["--", args.bell_bundle_id, *event]
-    try:
-        run(command(args.device_host, argv), stdout=sys.stderr)
-    except (OSError, subprocess.CalledProcessError) as error:
-        print(f"Could not request the BuildBell notification: {error_detail(error)}", file=sys.stderr)
-        return False
-    print("BuildBell notification requested.", file=sys.stderr)
-    return True
-
-
-def open_scheme(requested, metadata):
-    scheme = requested if requested is not None else metadata["bundle_id"]
-    declared = scheme in metadata["url_schemes"]
-    supported = re.fullmatch(r"[a-zA-Z][a-zA-Z0-9.+-]*", scheme) and scheme.lower() not in RESERVED_SCHEMES
-    if declared and supported:
-        return scheme
-    if requested is not None:
-        reason = "the app does not declare it" if not declared else "BuildBell does not support it"
-        print(f"Warning: Ignoring --open-scheme {scheme!r} because {reason}. "
-              "The notification will show the result in BuildBell.", file=sys.stderr)
-    return None
+def build_and_install(args):
+    metadata = install(args, build(args))
+    verify_installation(args, metadata)
+    return metadata["bundle_id"]
 
 
 def deploy(args):
-    stage = "build"
-    app_name = None
-    icon = None
+    bundle_id = build_and_install(args)
     try:
-        path = build(args)
-        stage = "install"
-        metadata = artifact(path)
-        bundle_id = metadata["bundle_id"]
-        app_name = metadata.get("app_name")
-        icon = read_app_icon(path, metadata["app"])
-        scheme = open_scheme(args.open_scheme, metadata)
-        install(args, path)
-        stage = "verify"
-        verify_installation(args, metadata)
-    except WORKFLOW_ERRORS as error:
-        diagnostic = error_detail(error) if stage == "verify" else None
-        notify(args, "failed", stage, args.scheme, diagnostic=diagnostic, app_name=app_name, icon=icon)
-        raise
-
-    event = ["installed", bundle_id]
-    if scheme is not None:
-        event.append(scheme)
-    if not notify(args, *event, app_name=app_name, icon=icon):
-        print("The app was installed and verified. The notification request failed.", file=sys.stderr)
-        return NOTIFICATION_FAILED
+        run(launch_command(args, bundle_id), stdout=sys.stderr)
+    except (OSError, subprocess.CalledProcessError) as error:
+        print(f"The app was installed and verified. Could not launch {bundle_id}: {error_detail(error)}",
+              file=sys.stderr)
+        return TARGET_LAUNCH_FAILED
+    print(f"Launch accepted for {bundle_id}.", file=sys.stderr)
     return 0
 
 
-def launch(args, bundle_id, application_arguments=(), no_activate=False):
+def launch_command(args, bundle_id, application_arguments=(), *, console=False, no_activate=False):
     argv = ["xcrun", "devicectl", "device", "process", "launch",
             "--device", args.device, "--terminate-existing"]
-    if not args.no_console:
+    if console:
         argv.append("--console")
     if no_activate:
         argv.append("--no-activate")
+    return command(args.device_host, [*argv, "--", bundle_id, *application_arguments])
+
+
+def launch(args, bundle_id, application_arguments=(), no_activate=False):
     # Replace the CLI process so interrupts reach the local devicectl or SSH.
-    argv = command(args.device_host, [*argv, "--", bundle_id, *application_arguments])
+    argv = launch_command(args, bundle_id, application_arguments,
+                          console=not args.no_console, no_activate=no_activate)
     os.execvp(argv[0], argv)
 
 
@@ -374,7 +310,8 @@ def add_build(parser):
     parser.add_argument("--scheme", required=True)
     parser.add_argument("--configuration", default="Debug")
     parser.add_argument("--team")
-    parser.add_argument("--allow-provisioning-updates", action="store_true")
+    parser.add_argument("--allow-provisioning-updates", action="store_true",
+                        help="Let Xcode update signing and register an iPhone connected to the build Mac")
     parser.add_argument("--app", help="Product filename if the scheme builds multiple apps")
     parser.add_argument("--output", help="New directory for the build artifact")
 
@@ -399,17 +336,13 @@ def main():
     launcher.add_argument("--no-console", action="store_true")
     launcher.add_argument("--no-activate", action="store_true", help="Launch without bringing the app to the foreground")
     launcher.add_argument("app_arguments", nargs="*", help="Arguments passed to the app. Use -- before arguments starting with a dash.")
-    workflow = commands.add_parser("run", help="Build, install and launch")
-    add_build(workflow)
-    add_device(workflow)
+    workflow = commands.add_parser("run", help="Build, install, verify, and launch the target app")
     workflow.add_argument("--no-console", action="store_true")
-    deployer = commands.add_parser("deploy", help="Build, install, verify, and notify BuildBell")
-    add_build(deployer)
-    add_device(deployer)
-    deployer.add_argument("--bell-bundle-id", help="Bundle ID of the installed BuildBell app")
-    deployer.add_argument("--open-scheme", help="Declared app launch scheme to open from the notification")
+    deployer = commands.add_parser("deploy", help="Build, install, verify, and launch without streaming logs")
+    for subcommand in (workflow, deployer):
+        add_build(subcommand)
+        add_device(subcommand)
     args = parser.parse_args()
-    settings = skill_settings()
 
     if args.action == "devices":
         run(command(args.device_host, ["xcrun", "devicectl", "list", "devices"]))
@@ -420,12 +353,9 @@ def main():
     elif args.action == "launch":
         launch(args, args.bundle_id, args.app_arguments, args.no_activate)
     elif args.action == "deploy":
-        args.bell_bundle_id = args.bell_bundle_id or installed_bundle_id(settings)
         return deploy(args)
     else:
-        path = build(args)
-        install(args, path)
-        launch(args, artifact(path)["bundle_id"])
+        launch(args, build_and_install(args))
 
 
 if __name__ == "__main__":
